@@ -417,7 +417,6 @@ void QmlSettings::resetStreamSettings()
 #ifdef _WIN32
     Ds5BtManager::instance().setIdlePolicy({settings->GetGamepadIdleEnabled(), settings->GetGamepadIdleDesktop(),
         settings->GetGamepadIdleStream(), settings->GetGamepadIdleKeepCharging()});
-    Ds5BtManager::instance().setSpeakerAudioEnabled(settings->GetBtSpeakerAudio());
 #endif
     refreshAllKeys();
 }

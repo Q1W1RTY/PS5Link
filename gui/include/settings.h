@@ -332,8 +332,6 @@ class Settings : public QObject
         void SetEnableRumble(bool enabled) { settings.setValue("settings/enable_rumble", enabled); }
         bool GetEnableAdaptiveTriggers() const { return settings.value("settings/enable_adaptive_triggers", true).toBool(); }
         void SetEnableAdaptiveTriggers(bool enabled) { settings.setValue("settings/enable_adaptive_triggers", enabled); }
-        bool GetBtSpeakerAudio() const { return settings.value("settings/bt_speaker_audio", false).toBool(); }
-        void SetBtSpeakerAudio(bool enabled) { settings.setValue("settings/bt_speaker_audio", enabled); }
         bool GetEnableGyroReset() const { return settings.value("settings/enable_gyro_reset", true).toBool(); }
         void SetEnableGyroReset(bool enabled) { settings.setValue("settings/enable_gyro_reset", enabled); }
         int GetLightbarMode() const { return qBound(0, settings.value("settings/lightbar_mode", 1).toInt(), 3); }

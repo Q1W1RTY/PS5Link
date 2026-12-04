@@ -36,7 +36,7 @@ HostMAC DiscoveryHost::GetHostMAC() const
 static void DiscoveryServiceHostsCallback(ChiakiDiscoveryHost *hosts, size_t hosts_count, void *user);
 static void DiscoveryServiceHostsManualCallback(ChiakiDiscoveryHost *hosts, size_t hosts_count, void *user);
 
-DiscoveryManager::DiscoveryManager(QObject *parent, bool logEnabled) : QObject(parent)
+DiscoveryManager::DiscoveryManager(QObject *parent, bool logEnabled) : QObject(parent), log_enabled(logEnabled)
 {
 	chiaki_log_init(&log, logEnabled ? CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE : 0, chiaki_log_cb_print, nullptr);
 
@@ -265,7 +265,8 @@ void DiscoveryManager::SetActive(bool active)
 void DiscoveryManager::SetSettings(Settings *settings)
 {
 	this->settings = settings;
-	chiaki_log_set_level(&log, settings->GetLogLevelMask());
+	if(log_enabled)
+		chiaki_log_set_level(&log, settings->GetLogLevelMask());
 	connect(settings, &Settings::ManualHostsUpdated, this, &DiscoveryManager::UpdateManualServices);
 	connect(settings, &Settings::RegisteredHostsUpdated, this, &DiscoveryManager::UpdateManualServices);
 	UpdateManualServices();
@@ -341,6 +342,8 @@ void DiscoveryManager::UpdateManualServices()
 
 		ManualService *s = new ManualService;
 		s->manager = this;
+		s->address = host;
+		s->id = ++next_manual_service_id;
 		manual_services[host] = s;
 
 		ChiakiDiscoveryServiceOptions options = {};
@@ -354,7 +357,7 @@ void DiscoveryManager::UpdateManualServices()
 		QByteArray host_utf8 = host.toUtf8();
 		options.send_host = host_utf8.data();
 		char *ipv6 = strchr(options.send_host, ':');
-		struct sockaddr_storage addr;
+		struct sockaddr_storage addr{};
 		if(ipv6)
 		{
 			addr.ss_family = AF_INET6;
@@ -371,9 +374,10 @@ void DiscoveryManager::UpdateManualServices()
 		if(err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(&log, "DiscoveryManager failed to init manual discovery service for host: %s with error %s", qPrintable(host), chiaki_error_string(err));
-			manual_services.remove(host);
+			delete manual_services.take(host);
 			continue;
 		}
+		s->active = true;
 	}
 }
 
@@ -385,9 +389,18 @@ class DiscoveryManagerPrivate
 			QMetaObject::invokeMethod(discovery_manager, "DiscoveryServiceHosts", Qt::ConnectionType::QueuedConnection, Q_ARG(QList<DiscoveryHost>, hosts));
 		}
 
-		static void DiscoveryServiceManualHost(DiscoveryManager *discovery_manager)
+		static void DiscoveryServiceManualHost(ManualService *service, QList<DiscoveryHost> hosts)
 		{
-			QMetaObject::invokeMethod(discovery_manager, &DiscoveryManager::HostsUpdated);
+			auto *manager = service->manager;
+			QMetaObject::invokeMethod(manager, [manager, address = service->address, id = service->id, hosts = std::move(hosts)] {
+				auto *current = manager->manual_services.value(address);
+				if(!current || current->id != id)
+					return;
+				current->discovered = !hosts.isEmpty();
+				if(current->discovered)
+					current->discovery_host = hosts.first();
+				emit manager->HostsUpdated();
+			}, Qt::QueuedConnection);
 		}
 };
 
@@ -421,8 +434,5 @@ static void DiscoveryServiceHostsCallback(ChiakiDiscoveryHost *hosts, size_t hos
 static void DiscoveryServiceHostsManualCallback(ChiakiDiscoveryHost *hosts, size_t hosts_count, void *user)
 {
 	ManualService *s = reinterpret_cast<ManualService *>(user);
-	s->discovered = hosts_count;
-	if(s->discovered)
-		s->discovery_host = CreateHostsList(hosts, hosts_count).at(0);
-	DiscoveryManagerPrivate::DiscoveryServiceManualHost(s->manager);
+	DiscoveryManagerPrivate::DiscoveryServiceManualHost(s, CreateHostsList(hosts, hosts_count));
 }

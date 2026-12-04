@@ -42,7 +42,10 @@ static curl_socket_t aia_open_socket(void *user, curlsocktype purpose, struct cu
 	const struct sockaddr_in *addr = (const struct sockaddr_in *)&address->addr;
 	if(!chiaki_aia_public_ipv4(ntohl(addr->sin_addr.s_addr)))
 		return CURL_SOCKET_BAD;
-	return socket(address->family, address->socktype, address->protocol);
+	chiaki_socket_t sock = socket(address->family, address->socktype, address->protocol);
+	if(!CHIAKI_SOCKET_IS_INVALID(sock))
+		chiaki_socket_bypass_tun(sock, &address->addr, NULL);
+	return sock;
 }
 
 static int aia_transfer_progress(void *user, curl_off_t dt, curl_off_t dn, curl_off_t ut, curl_off_t un)

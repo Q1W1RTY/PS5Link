@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 param(
-    [switch]$Strict
+    [switch]$Strict,
+    [switch]$ReflexOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,6 +54,20 @@ function Invoke-ClBridge {
         throw "Failed to build $Name (exit code $LASTEXITCODE)"
     }
 }
+
+$nvapiInc = Join-Path $offline "nvapi-sdk"
+$nvapiLib = Join-Path $nvapiInc "amd64\nvapi64.lib"
+if ((Test-Path (Join-Path $nvapiInc "nvapi.h")) -and (Test-Path $nvapiLib)) {
+    $src = Join-Path $root "gui\src\reflex_bridge.cpp"
+    $obj = Join-Path $offline "reflex_bridge.obj"
+    $out = Join-Path $dist "PS5LinkReflex.dll"
+    $imp = Join-Path $offline "PS5LinkReflex.lib"
+    Invoke-ClBridge "PS5LinkReflex.dll" "cl /nologo /std:c++17 /O2 /MD /EHsc /LD /I`"$nvapiInc`" /Fo`"$obj`" `"$src`" `"$nvapiLib`" /link /OUT:`"$out`" /IMPLIB:`"$imp`""
+    Copy-Item -LiteralPath (Join-Path $nvapiInc "License.txt") -Destination (Join-Path $dist "NVAPI-License.txt")
+} elseif ($ReflexOnly) {
+    throw "NVIDIA NVAPI SDK not found under build-offline\nvapi-sdk."
+}
+if ($ReflexOnly) { exit 0 }
 
 $rtxInc = Join-Path $offline "rtx-video-sdk\include"
 $rtxLib = Join-Path $offline "rtx-video-sdk\lib\Windows\x64\nvsdk_ngx_d.lib"

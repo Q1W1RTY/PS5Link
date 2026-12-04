@@ -185,7 +185,7 @@ public:
     struct FrameCounts { quint64 decoded = 0, submitted = 0, generated = 0; };
     FrameCounts frameCounts() const;
     unsigned dx12PresentedFrames() const;
-    unsigned dx12DlssGeneratedFrames() const;
+    unsigned dx12GeneratedFrames(int mode) const;
     bool hasDx12Output() const { return dx12_output_active.loadRelaxed() != 0; }
     void activateDx12Output();
     bool toggleDx12Menu();

@@ -28,9 +28,12 @@ Q_DECLARE_METATYPE(DiscoveryHost)
 
 struct ManualService
 {
-	~ManualService() { chiaki_discovery_service_fini(&service); }
+	~ManualService() { if(active) chiaki_discovery_service_fini(&service); }
 
 	class DiscoveryManager *manager;
+	QString address;
+	quint64 id;
+	bool active = false;
 	bool discovered = false;
 	DiscoveryHost discovery_host;
 	ChiakiDiscoveryService service;
@@ -54,6 +57,8 @@ class DiscoveryManager : public QObject
 		QList<DiscoveryHost> hosts;
 		Settings *settings = {};
 		QHash<QString, ManualService*> manual_services;
+		quint64 next_manual_service_id = 0;
+		bool log_enabled;
 
 	private slots:
 		void DiscoveryServiceHosts(QList<DiscoveryHost> hosts);

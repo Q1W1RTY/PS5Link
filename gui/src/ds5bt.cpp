@@ -56,6 +56,16 @@ constexpr size_t kBtHapticsReportSize = 398;
 constexpr size_t kDsStateSize = 63;
 constexpr size_t kBtStatePayloadSize = 47;
 constexpr size_t kHapticsBlockSize = 64; // 32 stereo frames @ 3000 Hz, 8-bit signed PCM
+constexpr uint8_t audioMuteFlags(bool headphones, bool mic, bool wave)
+{
+	// The shared audio engine must stay awake for PCM, even with the audible paths muted.
+	return 0x20 | (headphones ? 0 : 0x40) | (mic ? 0 : 0x10)
+		| (!headphones && !mic && !wave ? 0x08 : 0);
+}
+
+static_assert(audioMuteFlags(false, false, true) == 0x70);
+static_assert(audioMuteFlags(false, false, false) == 0x78);
+static_assert(audioMuteFlags(true, false, true) == 0x30);
 constexpr size_t kSpeakerOpusSize = 200; // 10 ms CBR Opus @ 160 kbps
 constexpr size_t kMicOpusSize = 71;      // 10 ms mono Opus @ 48 kHz
 constexpr int kOpusSampleRate = 48000;
@@ -526,7 +536,7 @@ struct Ds5BtManager::Impl
 	std::atomic<bool> headsetMicPlugged{false};
 	std::atomic<bool> micMuted{true};
 	std::atomic<bool> micStreamActive{false};
-	std::atomic<bool> speakerAudioEnabled{false};
+	std::atomic<bool> waveHapticsSupported{false};
 	std::atomic<bool> combinedAudioReportSupported{false};
 
 	// Input & IMU state
@@ -696,9 +706,9 @@ struct Ds5BtManager::Impl
 	{
 		const bool hp = headphonesPlugged.load(std::memory_order_relaxed);
 		const bool hsMic = headsetMicPlugged.load(std::memory_order_relaxed);
-		const bool spkActive = combinedAudioReportSupported.load(std::memory_order_relaxed)
-			&& (hp || speakerAudioEnabled.load(std::memory_order_relaxed));
+		const bool spkActive = combinedAudioReportSupported.load(std::memory_order_relaxed) && hp;
 		const bool micAct = desiredMicActive && !desiredMicMuted;
+		const bool waveActive = voiceCoilHapticsActive.load(std::memory_order_relaxed);
 
 		dsState[0] |= 0xF0; // allow headphone/speaker/mic volume + audio_control
 		dsState[1] |= 0x83; // allow mute light, audio mute, audio_control2
@@ -726,24 +736,9 @@ struct Ds5BtManager::Impl
 		// bit 5 (0x20): mute_speaker
 		// bit 6 (0x40): mute_headphones
 		// bit 7 (0x80): mute_haptics
-		uint8_t powerSave = 0x00;
-		if(!micAct)
-			powerSave |= 0x10; // mute_mic
-		if(spkActive)
-		{
-			if(hp)
-				powerSave |= 0x20; // mute speaker, unmute headphones
-			else
-				powerSave |= 0x40; // mute headphones, unmute speaker
-		}
-		else
-		{
-			powerSave |= 0x60; // mute both speaker and headphones
-			if(!micAct)
-				powerSave |= 0x08; // audio_power_save when neither mic nor speaker is active
-		}
+		uint8_t powerSave = audioMuteFlags(spkActive, micAct, waveActive);
 
-		if(voiceCoilHapticsActive || spkActive)
+		if(waveActive || spkActive)
 		{
 			// Enable 3 kHz voice-coil haptics (disable legacy rumble emulation)
 			dsState[0] &= static_cast<uint8_t>(~0x03u);
@@ -1258,6 +1253,7 @@ struct Ds5BtManager::Impl
 		const auto writeReport = [&](const auto &report) {
 			return writeOutputReportSync(report.data(), report.size(), writeBuffer, writeEvent);
 		};
+		bool waveWriteFailureLogged = false;
 
 		HANDLE timer = CreateWaitableTimerExA(
 			nullptr,
@@ -1338,8 +1334,7 @@ struct Ds5BtManager::Impl
 					nextPacedDeadline += kPacedInterval;
 
 				const bool hp = headphonesPlugged.load(std::memory_order_relaxed);
-				const bool spkMode = combinedAudioReportSupported.load(std::memory_order_relaxed)
-					&& (hp || speakerAudioEnabled.load(std::memory_order_relaxed));
+				const bool spkMode = combinedAudioReportSupported.load(std::memory_order_relaxed) && hp;
 
 				bool hasSpeakerPacket = false;
 				std::array<uint8_t, kSpeakerOpusSize> speakerPacket{};
@@ -1362,13 +1357,12 @@ struct Ds5BtManager::Impl
 						hasHapticsBlock = true;
 						trailingZeroHapticsPackets = 2;
 					}
-					else if(trailingZeroHapticsPackets > 0)
+					else if(trailingZeroHapticsPackets > 0
+						&& now - lastHapticsPushTime >= std::chrono::milliseconds(32))
 					{
 						hapticsBlock.fill(0);
 						hasHapticsBlock = true;
 						--trailingZeroHapticsPackets;
-						if(trailingZeroHapticsPackets == 0)
-							voiceCoilHapticsActive = false;
 					}
 					else if(voiceCoilHapticsActive
 						&& now - lastHapticsPushTime >= std::chrono::milliseconds(80))
@@ -1437,7 +1431,11 @@ struct Ds5BtManager::Impl
 					}
 					if(unmuteState31)
 						writeReport(*unmuteState31);
-					writeReport(wave32);
+					if(!writeReport(wave32) && !waveWriteFailureLogged)
+					{
+						std::fprintf(stderr, "[PS5Link] DualSense BT rejected the haptics report (0x32).\n");
+						waveWriteFailureLogged = true;
+					}
 				}
 			}
 
@@ -1514,6 +1512,7 @@ struct Ds5BtManager::Impl
 
 		connected.store(false, std::memory_order_release);
 		combinedAudioReportSupported.store(false, std::memory_order_relaxed);
+		waveHapticsSupported.store(false, std::memory_order_relaxed);
 		pid.store(0, std::memory_order_relaxed);
 		devicePath.clear();
 		{
@@ -1813,6 +1812,7 @@ struct Ds5BtManager::Impl
 		featureHandle = featH;
 		outputReportLength = foundOutLen;
 		combinedAudioReportSupported.store(foundOutLen >= kBtHapticsReportSize, std::memory_order_relaxed);
+		waveHapticsSupported.store(foundOutLen >= kBtMicReportSize, std::memory_order_relaxed);
 		featureReportLength = foundFeatLen;
 		devicePath = foundBtPath;
 		{
@@ -1983,32 +1983,16 @@ bool Ds5BtManager::isMicStreamActive() const
 	return impl_->micStreamActive.load(std::memory_order_relaxed);
 }
 
-void Ds5BtManager::setSpeakerAudioEnabled(bool enabled)
+bool Ds5BtManager::supportsWaveHaptics() const
 {
-	const bool prev = impl_->speakerAudioEnabled.exchange(enabled, std::memory_order_relaxed);
-	if(prev != enabled)
-	{
-		{
-			std::lock_guard<std::mutex> lock(impl_->audioHapticsMutex);
-			impl_->clearSpeakerAudioLocked();
-		}
-		std::lock_guard<std::mutex> lock(impl_->outputStateMutex);
-		impl_->applyAudioRoutingFlagsLocked();
-		impl_->stateReportDirty = true;
-	}
+	return isConnected() && impl_->waveHapticsSupported.load(std::memory_order_relaxed);
 }
 
-bool Ds5BtManager::isSpeakerAudioEnabled() const
-{
-	return impl_->speakerAudioEnabled.load(std::memory_order_relaxed);
-}
-
-bool Ds5BtManager::isSpeakerAudioActive() const
+bool Ds5BtManager::isHeadphoneAudioActive() const
 {
 	return impl_->speakerEncoder && impl_->connected.load(std::memory_order_acquire)
 		&& impl_->combinedAudioReportSupported.load(std::memory_order_relaxed)
-		&& (impl_->headphonesPlugged.load(std::memory_order_relaxed)
-			|| impl_->speakerAudioEnabled.load(std::memory_order_relaxed));
+		&& impl_->headphonesPlugged.load(std::memory_order_relaxed);
 }
 
 ChiakiControllerState Ds5BtManager::getControllerState() const
@@ -2155,7 +2139,7 @@ void Ds5BtManager::setMicMuted(bool muted)
 
 void Ds5BtManager::pushHaptics3kHz(const int16_t *stereoSamples, size_t stereoFrames, float gain)
 {
-	if(!stereoSamples || stereoFrames == 0 || !impl_->connected.load(std::memory_order_relaxed))
+	if(!stereoSamples || stereoFrames == 0 || !supportsWaveHaptics())
 		return;
 
 	bool hasNonZero = false;
@@ -2173,7 +2157,8 @@ void Ds5BtManager::pushHaptics3kHz(const int16_t *stereoSamples, size_t stereoFr
 
 	std::lock_guard<std::mutex> lock(impl_->audioHapticsMutex);
 	const auto now = std::chrono::steady_clock::now();
-	if(!hasNonZero && !impl_->voiceCoilHapticsActive && impl_->pendingHapticsBlocks.empty())
+	if(!hasNonZero && (!impl_->voiceCoilHapticsActive
+		|| now - impl_->lastHapticsPushTime >= std::chrono::milliseconds(80)))
 		return;
 
 	if(hasNonZero)
@@ -2201,7 +2186,7 @@ void Ds5BtManager::pushHaptics3kHz(const int16_t *stereoSamples, size_t stereoFr
 
 void Ds5BtManager::pushSpeakerAudio48kHz(const int16_t *stereoSamples, size_t stereoFrames, int volume, int maxVolume)
 {
-	if(!stereoSamples || stereoFrames == 0 || !isSpeakerAudioActive() || !impl_->speakerEncoder)
+	if(!stereoSamples || stereoFrames == 0 || !isHeadphoneAudioActive())
 		return;
 
 	const float volScale = (maxVolume > 0)

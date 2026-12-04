@@ -38,6 +38,10 @@ typedef struct stun_server_t {
 
 StunServer STUN_SERVERS[] = {
     {"stun.moonlight-stream.org", 3478},
+    {"stun.cloudflare.com", 3478},
+    {"stun.voip.blackberry.com", 3478},
+    {"stun.freeswitch.org", 3478},
+    {"stun.sipnet.ru", 3478},
     {"stun.l.google.com", 19302},
     {"stun.l.google.com", 19305},
     {"stun1.l.google.com", 19302},
@@ -86,10 +90,10 @@ static bool stun_get_external_address(ChiakiLog *log, char *address, uint16_t *p
     }
     if(ipv4 || !ipv6_tried)
     {
-        // Shuffle order of servers other than moonlight server
+        // Shuffle order of fallback servers while keeping reliable direct STUN servers first
         size_t num_servers = sizeof(STUN_SERVERS) / sizeof(StunServer);
-        for (int i = num_servers - 1; i > 1; i--) {
-            int j = 1 + chiaki_random_32() % (i - 1);
+        for (int i = num_servers - 1; i > 5; i--) {
+            int j = 5 + chiaki_random_32() % (i - 5);
             StunServer temp = STUN_SERVERS[i];
             STUN_SERVERS[i] = STUN_SERVERS[j];
             STUN_SERVERS[j] = temp;
@@ -183,9 +187,9 @@ CHIAKI_EXPORT bool stun_port_allocation_test(ChiakiLog *log, char *address, uint
     if(port4 == 0)
     {
         size_t num_servers = sizeof(STUN_SERVERS) / sizeof(StunServer);
-        // Shuffle order of servers other than moonlight server
-        for (int i = num_servers - 1; i > 1; i--) {
-            int j = (chiaki_random_32() % (i - 1)) + 1;
+        // Shuffle order of fallback servers while keeping reliable direct STUN servers first
+        for (int i = num_servers - 1; i > 5; i--) {
+            int j = (chiaki_random_32() % (i - 5)) + 5;
             StunServer temp = STUN_SERVERS[i];
             STUN_SERVERS[i] = STUN_SERVERS[j];
             STUN_SERVERS[j] = temp;
@@ -481,7 +485,14 @@ static bool stun_get_external_address_from_server(ChiakiLog *log, StunServer *se
     char server_service[6];
     sprintf(server_service, "%d", server->port);
     hints.ai_socktype = SOCK_DGRAM;
-    if (getaddrinfo(server->host, server_service, &hints, &resolved) != 0) {
+    const char *resolve_host = server->host;
+    char direct_ip[INET_ADDRSTRLEN] = {0};
+    if(ipv4 && chiaki_socket_resolve_direct_ipv4(server->host, direct_ip, sizeof(direct_ip), log))
+    {
+        resolve_host = direct_ip;
+        hints.ai_flags |= AI_NUMERICHOST;
+    }
+    if (getaddrinfo(resolve_host, server_service, &hints, &resolved) != 0) {
         CHIAKI_LOGE(log, "remote/stun.h: Failed to resolve STUN server '%s', error was " CHIAKI_SOCKET_ERROR_FMT, server->host, CHIAKI_SOCKET_ERROR_VALUE);
         return false;
     }
@@ -498,6 +509,7 @@ static bool stun_get_external_address_from_server(ChiakiLog *log, StunServer *se
     *(int*)(&binding_req[4]) = htonl(STUN_MAGIC_COOKIE);
     chiaki_random_bytes_crypt(&binding_req[8], STUN_TRANSACTION_ID_LENGTH);
 
+    chiaki_socket_bypass_tun(*sock, server_addr, log);
     CHIAKI_SSIZET_TYPE sent = sendto(*sock, (CHIAKI_SOCKET_BUF_TYPE)binding_req, sizeof(binding_req), 0, server_addr, server_addr_len);
     if (sent != sizeof(binding_req)) {
         CHIAKI_LOGE(log, "remote/stun.h: Failed to send STUN request, error was " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);

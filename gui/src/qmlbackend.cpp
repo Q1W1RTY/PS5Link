@@ -610,9 +610,9 @@ unsigned QmlBackend::dx12PresentedFrames() const
     return dx12_output ? dx12_output->presentedFrames() : 0;
 }
 
-unsigned QmlBackend::dx12DlssGeneratedFrames() const
+unsigned QmlBackend::dx12GeneratedFrames(int mode) const
 {
-    return dx12_output ? dx12_output->dlssGeneratedFrames() : 0;
+    return dx12_output ? dx12_output->generatedFrames(mode) : 0;
 }
 
 void QmlBackend::activateDx12Output()

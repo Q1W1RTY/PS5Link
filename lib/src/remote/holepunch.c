@@ -517,6 +517,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_list_devices(
     if(res != CURLE_OK)
         CHIAKI_LOGW(log, "chiaki_holepunch_list_devices: CURL setopt CURLOPT_WRITEDATA failed with CURL error %s", curl_easy_strerror(res));
 
+    void *direct_route = chiaki_curl_apply_direct_route(curl, url, log);
     res = curl_easy_perform(curl);
     curl_slist_free_all(headers);
     if (res != CURLE_OK)
@@ -654,7 +655,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_list_devices(
             err = CHIAKI_ERR_UNKNOWN;
             goto cleanup_devices;
         }
-        strncpy(device.device_name, json_object_get_string(device_name), sizeof(device.device_name));
+        snprintf(device.device_name, sizeof(device.device_name), "%s", json_object_get_string(device_name));
         (*devices)[i] = device;
     }
 
@@ -669,6 +670,7 @@ cleanup:
     free(oauth_header);
     free(response_data.data);
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
     return err;
 }
 
@@ -1339,6 +1341,7 @@ static ChiakiErrorCode http_ps4_session_wakeup(Session *session)
     res = curl_easy_setopt(curl, CURLOPT_URL, user_profile_url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_ps4_session_wakeup: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, user_profile_url, session->log);
     res = curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_ps4_session_wakeup: CURL setopt CURLOPT_HTTPHEADER failed with CURL error %s", curl_easy_strerror(res));
@@ -1433,6 +1436,8 @@ static ChiakiErrorCode http_ps4_session_wakeup(Session *session)
         strcpy(host_url, ptr);
 
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
+    direct_route = NULL;
     free(response_data.data);
     response_data.data = malloc(0);
     response_data.size = 0;
@@ -1490,6 +1495,7 @@ static ChiakiErrorCode http_ps4_session_wakeup(Session *session)
     res = curl_easy_setopt(curl, CURLOPT_URL, url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_ps4_session_wakeup: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    direct_route = chiaki_curl_apply_direct_route(curl, url, session->log);
     res = curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_ps4_session_wakeup: CURL setopt CURLOPT_HTTPHEADER failed with CURL error %s", curl_easy_strerror(res));
@@ -1538,6 +1544,8 @@ cleanup_json_tokener:
     json_tokener_free(tok);
 cleanup:
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
+    direct_route = NULL;
     free(response_data.data);
 
     return err;
@@ -2010,6 +2018,7 @@ static ChiakiErrorCode get_websocket_fqdn(Session *session, char **fqdn)
     res = curl_easy_setopt(curl, CURLOPT_URL, ws_fqdn_api_url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "get_websocket_fqdn: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, ws_fqdn_api_url, session->log);
     res = curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "get_websocket_fqdn: CURL setopt CURLOPT_HTTPHEADER failed with CURL error %s", curl_easy_strerror(res));
@@ -2071,6 +2080,8 @@ cleanup_json_tokener:
     json_tokener_free(tok);
 cleanup:
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
+    direct_route = NULL;
     free(response_data.data);
     return err;
 }
@@ -2221,6 +2232,7 @@ static void* websocket_thread_func(void *user) {
     res = curl_easy_setopt(curl, CURLOPT_URL, ws_url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "websocket_thread_func: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, ws_url, session->log);
     curl_easy_setopt(curl, CURLOPT_CERTINFO, 1L);
     res = curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
     if(res != CURLE_OK)
@@ -2391,6 +2403,7 @@ ws_after_recovery:
         CHIAKI_LOGE(session->log, "websocket_thread_func: Getting active socket failed with CURL error %s", curl_easy_strerror(res));
         goto cleanup;
     }
+    chiaki_socket_log_route((chiaki_socket_t)sockfd, "PSN WebSocket TCP", session->log);
     fd_set fds;
     FD_ZERO(&fds);
     FD_SET(sockfd, &fds);
@@ -2592,6 +2605,7 @@ cleanup_json:
     free(buf);
 cleanup:
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
     chiaki_mutex_lock(&session->state_mutex);
     session->ws_open = false;
     if(!(session->state & SESSION_STATE_WS_OPEN))
@@ -3218,6 +3232,7 @@ static ChiakiErrorCode http_create_session(Session *session)
     res = curl_easy_setopt(curl, CURLOPT_URL, session_create_url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_create_session: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, session_create_url, session->log);
     res = curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_create_session: CURL setopt CURLOPT_TIMEOUT failed with CURL error %s", curl_easy_strerror(res));
@@ -3304,6 +3319,7 @@ cleanup:
     free(session_create_json);
     free(response_data.data);
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
 
     return err;
 }
@@ -3338,9 +3354,11 @@ static ChiakiErrorCode http_check_session(Session *session, bool viewurl)
     res = curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_check_session: CURL setopt CURLOPT_FAILONERROR failed with CURL error %s", curl_easy_strerror(res));
-    res = curl_easy_setopt(curl, CURLOPT_URL, viewurl ? session_view_url : session_create_url);
+    const char *check_url = viewurl ? session_view_url : session_create_url;
+    res = curl_easy_setopt(curl, CURLOPT_URL, check_url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_check_session: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, check_url, session->log);
     res = curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_check_session: CURL setopt CURLOPT_TIMEOUT failed with CURL error %s", curl_easy_strerror(res));
@@ -3392,6 +3410,7 @@ static ChiakiErrorCode http_check_session(Session *session, bool viewurl)
     cleanup:
         free(response_data.data);
         curl_easy_cleanup(curl);
+        chiaki_curl_free_direct_route(direct_route);
         return err;
 }
 /**
@@ -3462,6 +3481,7 @@ static ChiakiErrorCode http_start_session(Session *session)
     res = curl_easy_setopt(curl, CURLOPT_URL, session_command_url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_start_session: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, session_command_url, session->log);
     res = curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_start_session: CURL setopt CURLOPT_TIMEOUT failed with CURL error %s", curl_easy_strerror(res));
@@ -3507,6 +3527,8 @@ static ChiakiErrorCode http_start_session(Session *session)
 
 cleanup:
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
+    direct_route = NULL;
     free(response_data.data);
 offer_cleanup:
     if(err != CHIAKI_ERR_SUCCESS)
@@ -3581,6 +3603,7 @@ static ChiakiErrorCode http_send_session_message(Session *session, SessionMessag
     res = curl_easy_setopt(curl, CURLOPT_URL, url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_send_session_message: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, url, session->log);
     res = curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_send_session_message: CURL setopt CURLOPT_TIMEOUT failed with CURL error %s", curl_easy_strerror(res));
@@ -3617,6 +3640,7 @@ static ChiakiErrorCode http_send_session_message(Session *session, SessionMessag
 
 cleanup:
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
     free(payload_str);
     free(response_data.data);
     return err;
@@ -3661,6 +3685,7 @@ static ChiakiErrorCode deleteSession(Session *session)
     res = curl_easy_setopt(curl, CURLOPT_URL, url);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "delete_session: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, url, session->log);
     res = curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "delete_session: CURL setopt CURLOPT_TIMEOUT failed with CURL error %s", curl_easy_strerror(res));
@@ -3696,6 +3721,8 @@ static ChiakiErrorCode deleteSession(Session *session)
 
 cleanup:
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
+    direct_route = NULL;
     free(response_data.data);
     return err;
 }
@@ -4237,6 +4264,7 @@ static ChiakiErrorCode check_candidates(
             case AF_INET:
                 if(!CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
                 {
+                    chiaki_socket_bypass_tun(session->ipv4_sock, addr_remote->ai_addr, session->log);
                     if (sendto(session->ipv4_sock, (CHIAKI_SOCKET_BUF_TYPE) request_buf[0], sizeof(request_buf[0]), 0, (struct sockaddr *)&addrs[i], lens[i]) < 0)
                     {
                         CHIAKI_LOGW(session->log, "check_candidates: Sending request failed for %s:%d (type %d) with error: " CHIAKI_SOCKET_ERROR_FMT, candidate->addr, candidate->port, candidate->type, CHIAKI_SOCKET_ERROR_VALUE);
@@ -4251,6 +4279,7 @@ static ChiakiErrorCode check_candidates(
                     {
                         if(CHIAKI_SOCKET_IS_INVALID(socks[j]))
                             continue;
+                        chiaki_socket_bypass_tun(socks[j], addr_remote->ai_addr, session->log);
                         if (sendto(socks[j], (CHIAKI_SOCKET_BUF_TYPE) request_buf[0], sizeof(request_buf[0]), 0, (struct sockaddr *)&addrs[i], lens[i]) < 0)
                         {
                             CHIAKI_LOGW(session->log, "check_candidates: Sending request for socket %d failed for %s:%d with error, closing socket: " CHIAKI_SOCKET_ERROR_FMT, j, candidate->addr, candidate->port, CHIAKI_SOCKET_ERROR_VALUE);
@@ -4556,6 +4585,7 @@ static ChiakiErrorCode check_candidates(
                         if(CHIAKI_SOCKET_IS_INVALID(sock))
                             continue;
                         candidate = &candidates[i];
+                        chiaki_socket_bypass_tun(sock, (struct sockaddr *)&addrs[i], session->log);
                         if (sendto(sock, (CHIAKI_SOCKET_BUF_TYPE) request_buf[0], sizeof(request_buf[0]), 0, (struct sockaddr *)&addrs[i], lens[i]) < 0)
                         {
                             CHIAKI_LOGE(session->log, "check_candidates: Sending request failed for %s:%d with error: " CHIAKI_SOCKET_ERROR_FMT, candidate->addr, candidate->port, CHIAKI_SOCKET_ERROR_VALUE);
@@ -4731,6 +4761,7 @@ static ChiakiErrorCode check_candidates(
         {
             CHIAKI_LOGI(session->log, "Responding to request");
             responded = true;
+            chiaki_socket_bypass_tun(candidate_sock, (struct sockaddr *)&addrs[i], session->log);
             err = send_responseto_ps(session, response_buf, &candidate_sock, candidate, (struct sockaddr *)&addrs[i], lens[i]);
             if(err != CHIAKI_ERR_SUCCESS && candidate->type != CANDIDATE_TYPE_DERIVED)
                 goto cleanup_sockets;
@@ -4774,6 +4805,7 @@ static ChiakiErrorCode check_candidates(
         {
             selected_sock = candidate_sock;
             selected_candidate = candidate;
+            chiaki_socket_bypass_tun(selected_sock, (struct sockaddr *)&addrs[i], session->log);
             if (connect(selected_sock, (struct sockaddr *)&addrs[i], lens[i]) < 0)
             {
                 CHIAKI_LOGE(session->log, "check_candidates: Connecting socket failed for %s:%d with error " CHIAKI_SOCKET_ERROR_FMT, selected_candidate->addr, selected_candidate->port, CHIAKI_SOCKET_ERROR_VALUE);
@@ -4786,6 +4818,7 @@ static ChiakiErrorCode check_candidates(
         }
         else
         {
+            chiaki_socket_bypass_tun(candidate_sock, (struct sockaddr *)&addrs[i], session->log);
             if (sendto(candidate_sock, (CHIAKI_SOCKET_BUF_TYPE) request_buf[responses], sizeof(request_buf[responses]), 0, (struct sockaddr *)&addrs[i], lens[i]) < 0)
             {
                 CHIAKI_LOGE(session->log, "check_candidates: Sending request failed for %s:%d with error: " CHIAKI_SOCKET_ERROR_FMT, candidate->addr, candidate->port, CHIAKI_SOCKET_ERROR_VALUE);
@@ -5699,7 +5732,8 @@ static ChiakiErrorCode session_message_parse(
                 goto invalid_schema;
             }
             const char *addr_str = json_object_get_string(jobj);
-            strncpy(candidate.addr, addr_str, sizeof(candidate.addr));
+            if (snprintf(candidate.addr, sizeof(candidate.addr), "%s", addr_str) >= (int)sizeof(candidate.addr))
+                goto invalid_schema;
 
             json_object_object_get_ex(candidate_json, "mappedAddr", &jobj);
             if (jobj == NULL || !json_object_is_type(jobj, json_type_string))
@@ -5708,7 +5742,8 @@ static ChiakiErrorCode session_message_parse(
                 goto invalid_schema;
             }
             const char *mapped_addr_str = json_object_get_string(jobj);
-            strncpy(candidate.addr_mapped, mapped_addr_str, sizeof(candidate.addr_mapped));
+            if (snprintf(candidate.addr_mapped, sizeof(candidate.addr_mapped), "%s", mapped_addr_str) >= (int)sizeof(candidate.addr_mapped))
+                goto invalid_schema;
 
             json_object_object_get_ex(candidate_json, "port", &jobj);
             if (jobj == NULL || !json_object_is_type(jobj, json_type_int))
@@ -6010,6 +6045,7 @@ static ChiakiErrorCode get_stun_servers(Session *session)
     res = curl_easy_setopt(curl, CURLOPT_URL, STUN_HOSTS_URL);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "get_stun_servers: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    void *direct_route = chiaki_curl_apply_direct_route(curl, STUN_HOSTS_URL, session->log);
     res = curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "get_stun_servers: CURL setopt CURLOPT_WRITEFUNCTION failed with CURL error %s", curl_easy_strerror(res));
@@ -6081,6 +6117,8 @@ static ChiakiErrorCode get_stun_servers(Session *session)
     response_data.data = malloc(0);
     response_data.size = 0;
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
+    direct_route = NULL;
     curl = NULL;
     const char STUN_HOSTS_URL_IPV6[] = "https://raw.githubusercontent.com/pradt2/always-online-stun/master/valid_ipv6s.txt";
     curl = curl_easy_init();
@@ -6099,6 +6137,7 @@ static ChiakiErrorCode get_stun_servers(Session *session)
     res = curl_easy_setopt(curl, CURLOPT_URL, STUN_HOSTS_URL_IPV6);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "get_stun_servers: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+    direct_route = chiaki_curl_apply_direct_route(curl, STUN_HOSTS_URL_IPV6, session->log);
     res = curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "get_stun_servers: CURL setopt CURLOPT_WRITEFUNCTION failed with CURL error %s", curl_easy_strerror(res));
@@ -6172,6 +6211,7 @@ static ChiakiErrorCode get_stun_servers(Session *session)
 cleanup:
     free(response_data.data);
     curl_easy_cleanup(curl);
+    chiaki_curl_free_direct_route(direct_route);
     return err;
 }
 

@@ -169,6 +169,10 @@ int real_main(int argc, char *argv[])
 	qRegisterMetaType<ChiakiLogLevel>();
 
 #ifdef PS5LINK_BUILD
+#ifdef _WIN32
+    if(!qEnvironmentVariableIsSet("PS5LINK_BYPASS_TUN"))
+        qputenv("PS5LINK_BYPASS_TUN", "1");
+#endif
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QGuiApplication::setOrganizationName("PS5Link");
     QGuiApplication::setApplicationName("PS5Link");
@@ -323,6 +327,7 @@ int real_main(int argc, char *argv[])
     const QCommandLineOption sharpness("sharpness", "Set DX12 CAS sharpness: auto or 0-100.", "level");
     const QCommandLineOption upscale_target("upscale-target", "Upscale to an intermediate height before DX12 output (stream, 1800 or 2160).", "height");
     const QCommandLineOption dx12_present("dx12-present", "Choose the DX12 output timing: low, balanced or vsync.", "mode");
+    const QCommandLineOption reflex("reflex", "Try NVIDIA Reflex low-latency scheduling for this DX12 run.");
     const QCommandLineOption controllers("controllers", "List detected gamepads locally.");
     const QCommandLineOption dx12("dx12", "Use Direct3D 12 for local replay or an online H.265 session.");
     const QCommandLineOption standard_renderer("standard-renderer", "Use the standard renderer for this online run, overriding the profile's DX12 setting.");
@@ -340,19 +345,25 @@ int real_main(int argc, char *argv[])
     const QCommandLineOption advanced_settings("settings", "Open the advanced settings screen.");
     const QCommandLineOption adaptive_triggers("adaptive-triggers", "Enable or disable DualSense adaptive triggers (on or off).", "state");
     const QCommandLineOption haptics_opt("haptics", "Enable or disable DualSense 3000 Hz haptics and rumble (on or off).", "state");
-    const QCommandLineOption bt_speaker("bt-speaker", "Enable or disable DualSense Bluetooth speaker audio output (on or off).", "state");
     const QCommandLineOption mic_unmuted("mic-unmuted", "Start stream session with microphone unmuted (on or off).", "state");
     const QCommandLineOption lightbar_opt("lightbar", "Set DualSense lightbar mode (off, pad, screen, both).", "mode");
     const QCommandLineOption polling_ms("polling-ms", "Set controller polling interval in milliseconds (1, 2, 4 or 8).", "ms");
     parser.addOptions({online, import_profile, replay, reorder_window, idr_recovery, rtx_vsr, dlss_sr, fsr, sharpness, controllers, dx12, standard_renderer,
         dx12_frame, dx12_frame_number, dx12_generated, psn_test, replay_menu, frame_interpolation, dlss_fg, fsr_fg, no_fg,
-        upscale_target, no_idr_recovery, dx12_present, advanced_settings, quick_connect, launcher_session,
-        adaptive_triggers, haptics_opt, bt_speaker, mic_unmuted, lightbar_opt, polling_ms});
+        upscale_target, no_idr_recovery, dx12_present, reflex, advanced_settings, quick_connect, launcher_session,
+        adaptive_triggers, haptics_opt, mic_unmuted, lightbar_opt, polling_ms});
 #endif
 	parser.process(app);
 	QStringList args = parser.positionalArguments();
 
 #ifdef PS5LINK_BUILD
+    if(parser.isSet(reflex) && !parser.isSet(dx12))
+    {
+        fprintf(stderr, "Use --reflex with --dx12.\n");
+        return 2;
+    }
+    if(parser.isSet(reflex))
+        app.setProperty("ps5linkReflex", true);
     app.setProperty("ps5linkOpenAdvancedSettings", parser.isSet(advanced_settings));
     app.setProperty("ps5linkQuickConnect", parser.isSet(quick_connect) && parser.isSet(online) && !parser.isSet(advanced_settings));
     app.setProperty("ps5linkLauncherSession", parser.isSet(launcher_session) && app.property("ps5linkQuickConnect").toBool());
@@ -618,20 +629,6 @@ int real_main(int argc, char *argv[])
 			active_settings->SetEnableRumble(on);
 			changed_gamepad_settings = true;
 		}
-		if(parser.isSet(bt_speaker))
-		{
-			bool on = false;
-			if(!parseOnOff(parser.value(bt_speaker), on))
-			{
-				fprintf(stderr, "Expected --bt-speaker on or off.\n");
-				return 2;
-			}
-			active_settings->SetBtSpeakerAudio(on);
-#ifdef _WIN32
-			Ds5BtManager::instance().setSpeakerAudioEnabled(on);
-#endif
-			changed_gamepad_settings = true;
-		}
 		if(parser.isSet(mic_unmuted))
 		{
 			bool on = false;
@@ -877,10 +874,13 @@ int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_ex
                     playback.elapsed() / 1000.0, session->GetMeasuredBitrate(), session->GetAveragePacketLoss() * 100.0,
                     session->GetFramesLost(), backend->dx12PresentedFrames());
                 watch.stop();
-                const bool dlssPassed = app.property("ps5linkFrameGeneration").toInt() != 2 || backend->dx12DlssGeneratedFrames() > 0;
-                QObject::connect(backend, &QmlBackend::sessionChanged, &main_window, [&app, dlssPassed](StreamSession *active) {
+                const int generation = app.property("ps5linkFrameGeneration").toInt();
+                const bool generationPassed = !generation || backend->dx12GeneratedFrames(generation) > 0;
+                if(!generationPassed)
+                    fprintf(stderr, "[PSN test] Requested frame generation mode %d produced no frames.\n", generation);
+                QObject::connect(backend, &QmlBackend::sessionChanged, &main_window, [&app, generationPassed](StreamSession *active) {
                     if(!active)
-                        app.exit(dlssPassed ? 0 : 1);
+                        app.exit(generationPassed ? 0 : 8);
                 });
                 QTimer::singleShot(5000, &main_window, [&app] { app.exit(1); });
                 backend->stopSession(false);

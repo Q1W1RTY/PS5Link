@@ -18,7 +18,6 @@ internal static class ClientRunner
         bool Recover,
         bool AdaptiveTriggers,
         bool Haptics,
-        bool BtSpeaker,
         bool MutePcAudio,
         bool MicUnmuted,
         int Lightbar,

@@ -45,13 +45,9 @@ public:
 	bool isMicMuted() const;
 	bool isMicStreamActive() const;
 
-	// Controller speaker / 3.5mm headset audio routing over Bluetooth Report 0x36:
-	// - When 3.5mm headphones are plugged into the DualSense jack, or when
-	//   speakerAudioEnabled() is turned on by the user, 48 kHz game audio is
-	//   encoded to 200-byte Opus packets and streamed over Bluetooth.
-	void setSpeakerAudioEnabled(bool enabled);
-	bool isSpeakerAudioEnabled() const;
-	bool isSpeakerAudioActive() const;
+	// Game audio over Bluetooth is routed to the controller's 3.5 mm jack.
+	bool isHeadphoneAudioActive() const;
+	bool supportsWaveHaptics() const;
 
 	// Latest CRC-verified controller input state (sticks, triggers, buttons,
 	// 2-point touchpad, factory-calibrated 6-axis gyro/accel + orientation quaternion).

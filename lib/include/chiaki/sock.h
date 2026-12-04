@@ -7,6 +7,7 @@
 #include "log.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,7 +37,14 @@ typedef int chiaki_socket_t;
 #endif
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_socket_set_nonblock(chiaki_socket_t sock, bool nonblock);
-CHIAKI_EXPORT void chiaki_socket_bypass_tun(chiaki_socket_t sock, int family, ChiakiLog *log);
+CHIAKI_EXPORT void chiaki_socket_bypass_tun(chiaki_socket_t sock, const struct sockaddr *peer, ChiakiLog *log);
+CHIAKI_EXPORT void chiaki_socket_log_route(chiaki_socket_t sock, const char *purpose, ChiakiLog *log);
+CHIAKI_EXPORT bool chiaki_socket_resolve_direct_ipv4(const char *host, char *out_ip, size_t out_ip_len, ChiakiLog *log);
+CHIAKI_EXPORT void *chiaki_curl_apply_direct_route(void *curl_handle, const char *url, ChiakiLog *log);
+CHIAKI_EXPORT void chiaki_curl_free_direct_route(void *route_ctx);
+CHIAKI_EXPORT ChiakiErrorCode chiaki_http_direct_request(bool is_post, const char *url, const char *auth_header,
+	const char *content_type, const char *body, long timeout_ms, long *out_http_code,
+	char **out_response, size_t *out_response_len, char *out_error, size_t out_error_len, ChiakiLog *log);
 CHIAKI_EXPORT uint32_t chiaki_socket_apply_qos(chiaki_socket_t sock, ChiakiLog *log);
 CHIAKI_EXPORT void chiaki_socket_remove_qos(chiaki_socket_t sock, uint32_t flow_id);
 

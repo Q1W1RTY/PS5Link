@@ -29,13 +29,12 @@ public:
     bool isPreparingVideo() const;
     void report();
     unsigned presentedFrames() const;
-    unsigned generatedFrames() const;
+    unsigned generatedFrames(int mode = 0) const;
     void bindSession(StreamSession *session, QmlSettings *settings, int quality);
     void setVsrQuality(int quality);
     void setFrameGeneration(int mode);
     void applyWindowMode(int mode);
     void setReplayPreview(int mode, int page = 0);
-    unsigned dlssGeneratedFrames() const;
     unsigned dlssSrFrames() const;
 
 public slots:

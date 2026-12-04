@@ -397,7 +397,6 @@ int Settings::RunLauncherSettingsCommand(const QString &profile, bool write)
         {"Recover", active.GetIDROnFECFailureEnabled()},
         {"AdaptiveTriggers", active.GetEnableAdaptiveTriggers()},
         {"Haptics", active.GetEnableRumble()},
-        {"BtSpeaker", active.GetBtSpeakerAudio()},
         {"MutePcAudio", active.GetMutePcAudioWithDualSenseHeadphones()},
         {"MicUnmuted", active.GetStartMicUnmuted()},
         {"Lightbar", indexOf(lightbars, active.GetLightbarMode())},
@@ -504,7 +503,6 @@ int Settings::RunLauncherSettingsCommand(const QString &profile, bool write)
         markMissing("Recover", "settings/idr_on_fec_failure");
         markMissing("AdaptiveTriggers", "settings/enable_adaptive_triggers");
         markMissing("Haptics", "settings/enable_rumble");
-        markMissing("BtSpeaker", "settings/bt_speaker_audio");
         markMissing("MicUnmuted", "settings/start_mic_unmuted");
         markMissing("Lightbar", "settings/lightbar_mode");
         markMissing("Polling", "settings/controller_polling_ms");
@@ -602,7 +600,6 @@ int Settings::RunLauncherSettingsCommand(const QString &profile, bool write)
     apply("Recover", [&](auto v) { active.SetIDROnFECFailureEnabled(v.toBool()); });
     apply("AdaptiveTriggers", [&](auto v) { active.SetEnableAdaptiveTriggers(v.toBool()); });
     apply("Haptics", [&](auto v) { active.SetEnableRumble(v.toBool()); });
-    apply("BtSpeaker", [&](auto v) { active.SetBtSpeakerAudio(v.toBool()); });
     apply("MutePcAudio", [&](auto v) { active.SetMutePcAudioWithDualSenseHeadphones(v.toBool()); });
     apply("MicUnmuted", [&](auto v) { active.SetStartMicUnmuted(v.toBool()); });
     apply("Lightbar", [&](auto v) { active.SetLightbarMode(lightbars[v.toInt()]); });
@@ -690,9 +687,15 @@ int Settings::RunLauncherSetupCommand(const QString &profile, const QString &ope
     if(operation == "discover")
     {
         qRegisterMetaType<QList<DiscoveryHost>>();
+        Settings active(profile, nullptr, false);
+        active.LoadRegisteredHosts();
+        active.LoadManualHosts();
         DiscoveryManager discovery(nullptr, false);
+        discovery.SetSettings(&active);
         QEventLoop loop;
         discovery.SetActive(true);
+        if(!discovery.GetActive())
+            return 1;
         QTimer::singleShot(2600, &loop, &QEventLoop::quit);
         loop.exec();
         QJsonArray devices;

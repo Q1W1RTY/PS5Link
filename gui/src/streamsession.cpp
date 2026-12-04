@@ -43,11 +43,11 @@
 #define HAPTIC_RUMBLE_MIN_STRENGTH 100
 
 #define MICROPHONE_SAMPLES 480
-#ifdef Q_OS_LINUX
-#define DUALSENSE_AUDIO_DEVICE_NEEDLE "DualSense"
-#else
-#define DUALSENSE_AUDIO_DEVICE_NEEDLE "Wireless Controller"
-#endif
+static bool IsDualSenseAudioDevice(const QString &name)
+{
+	return name.contains(QStringLiteral("DualSense"), Qt::CaseInsensitive)
+		|| name.contains(QStringLiteral("Wireless Controller"), Qt::CaseInsensitive);
+}
 #if CHIAKI_GUI_ENABLE_SPEEX
 #define ECHO_QUEUE_MAX 40
 #endif
@@ -613,7 +613,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	connect(ControllerManager::GetInstance(), &ControllerManager::AvailableControllersUpdated, this, &StreamSession::UpdateGamepads);
 	connect(ControllerManager::GetInstance(), &ControllerManager::AudioOutputDeviceAdded, this, [this](const QString &name) {
 		// haptics_resampler_buf is only allocated when DualSense features are on
-		if(haptics_output > 0 || !haptics_resampler_buf || !name.contains(DUALSENSE_AUDIO_DEVICE_NEEDLE))
+		if(haptics_output > 0 || !haptics_resampler_buf || !IsDualSenseAudioDevice(name))
 			return;
 		for(auto controller : controllers)
 		{
@@ -789,7 +789,6 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		lightbar_mode.storeRelaxed(connect_info.settings->GetLightbarMode());
 		ControllerManager::GetInstance()->SetPollingIntervalMs(connect_info.settings->GetControllerPollingMs());
 #ifdef _WIN32
-		Ds5BtManager::instance().setSpeakerAudioEnabled(connect_info.settings->GetBtSpeakerAudio());
 		Ds5BtManager::instance().setIdlePolicy({connect_info.settings->GetGamepadIdleEnabled(),
 			connect_info.settings->GetGamepadIdleDesktop(), connect_info.settings->GetGamepadIdleStream(),
 			connect_info.settings->GetGamepadIdleKeepCharging()});
@@ -2125,7 +2124,7 @@ void StreamSession::ConnectHaptics()
 	for (int i=0; i < SDL_GetNumAudioDevices(0); i++)
 	{
 		device_name = SDL_GetAudioDeviceName(i, 0);
-		if (!device_name || !strstr(device_name, DUALSENSE_AUDIO_DEVICE_NEEDLE))
+		if (!device_name || !IsDualSenseAudioDevice(QString::fromUtf8(device_name)))
 		{
 			continue;
 		}
@@ -2148,7 +2147,7 @@ void StreamSession::ConnectHaptics()
 		return;
 	}
 #if defined(PS5LINK_BUILD) && defined(_WIN32)
-	if(Ds5BtManager::instance().isConnected())
+	if(Ds5BtManager::instance().supportsWaveHaptics())
 	{
 		CHIAKI_LOGI(log.GetChiakiLog(), "Using native Bluetooth 3000 Hz DualSense haptics engine.");
 		return;
@@ -2212,7 +2211,7 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 {
 #if defined(PS5LINK_BUILD) && defined(_WIN32)
 	auto &ds5 = Ds5BtManager::instance();
-	const bool bt_audio_active = ds5.isSpeakerAudioActive();
+	const bool bt_audio_active = ds5.isHeadphoneAudioActive();
 	if(audio_volume > 0 && bt_audio_active)
 		ds5.pushSpeakerAudio48kHz(og_buf, samples_count, audio_volume, SDL_MIX_MAXVOLUME);
 	if(audio_out && mute_pc_audio_with_dualsense_headphones)
@@ -2490,7 +2489,7 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 	}
 
 #if defined(PS5LINK_BUILD) && defined(_WIN32)
-	if(Ds5BtManager::instance().isConnected())
+	if(Ds5BtManager::instance().supportsWaveHaptics())
 	{
 		if(ps5_rumble_intensity >= 0 && haptic_override >= 0.01f)
 		{

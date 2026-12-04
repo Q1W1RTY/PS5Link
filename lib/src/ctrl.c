@@ -369,6 +369,7 @@ static ChiakiErrorCode ctrl_connect_tcp(ChiakiCtrl *ctrl)
 		return CHIAKI_ERR_NETWORK;
 	}
 
+	chiaki_socket_bypass_tun(sock, sa, session->log);
 	ChiakiErrorCode err = chiaki_socket_set_nonblock(sock, true);
 	if(err != CHIAKI_ERR_SUCCESS)
 	{

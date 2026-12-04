@@ -61,7 +61,7 @@ internal sealed partial class MainWindow : Window
             ApplyOpacity();
             SaveState();
         };
-        foreach (var toggle in new[] { Dx12, Recover, AdaptiveTriggers, Haptics, BtSpeaker, MutePcAudio, MicUnmuted })
+        foreach (var toggle in new[] { Dx12, Recover, AdaptiveTriggers, Haptics, MutePcAudio, MicUnmuted })
             toggle.IsCheckedChanged += (_, _) => OnSettingChanged();
         foreach (var input in new[] { Timing, Upscale, Generator, Target, Buffer, Lightbar, Polling })
             input.SelectionChanged += (_, _) => OnSettingChanged();
@@ -168,7 +168,6 @@ internal sealed partial class MainWindow : Window
         Recover.IsChecked == true,
         AdaptiveTriggers.IsChecked == true,
         Haptics.IsChecked == true,
-        BtSpeaker.IsChecked == true,
         MutePcAudio.IsChecked == true,
         MicUnmuted.IsChecked == true,
         Lightbar.SelectedIndex,
@@ -226,7 +225,6 @@ internal sealed partial class MainWindow : Window
             Recover.IsChecked = prefs.Recover;
             AdaptiveTriggers.IsChecked = prefs.AdaptiveTriggers;
             Haptics.IsChecked = prefs.Haptics;
-            BtSpeaker.IsChecked = prefs.BtSpeaker;
             MutePcAudio.IsChecked = prefs.MutePcAudio;
             MicUnmuted.IsChecked = prefs.MicUnmuted;
             Lightbar.SelectedIndex = prefs.Lightbar;
@@ -601,12 +599,28 @@ internal sealed partial class MainWindow : Window
             Start.IsEnabled = Advanced.IsEnabled = UpdateButton.IsEnabled = !busy && !updating;
             bool editable = !busy && !updating && savedPreferences is not null;
             Dx12.IsEnabled = Upscale.IsEnabled = ConsolePicker.IsEnabled = editable;
-            RtxPreset.IsEnabled = StandardPreset.IsEnabled = editable;
+            bool hasVsrModule = File.Exists(Path.Combine(AppContext.BaseDirectory, "PS5LinkVsr.dll"));
+            RtxPreset.IsEnabled = editable && hasVsrModule;
+            StandardPreset.IsEnabled = editable;
+            string missingVsr = Localize("Модуль RTX VSR отсутствует", "RTX VSR module missing");
+            ToolTip.SetTip(RtxPreset, hasVsrModule
+                ? Localize("RTX VSR Medium · баланс 60 FPS", "RTX VSR Medium · balanced 60 FPS")
+                : missingVsr);
             Timing.IsEnabled = editable && dx12;
             Generator.IsEnabled = editable && dx12 && !useDlss;
             Target.IsEnabled = editable && canSelectTarget;
+            string needsDx12 = Localize("Требуется Direct3D 12", "Requires Direct3D 12");
+            foreach (var item in new[] { UpscaleFsr, UpscaleDlss4, UpscaleDlss45 })
+            {
+                item.IsEnabled = dx12;
+                ToolTip.SetTip(item, dx12 ? null : needsDx12);
+            }
+            TargetDlaa.IsEnabled = useDlss;
+            ToolTip.SetTip(TargetDlaa, useDlss ? null
+                : Localize("Доступно только с DLSS 4 SR или DLSS 4.5 SR",
+                    "Available only with DLSS 4 SR or DLSS 4.5 SR"));
             Buffer.IsEnabled = Recover.IsEnabled = editable;
-            AdaptiveTriggers.IsEnabled = Haptics.IsEnabled = BtSpeaker.IsEnabled = MutePcAudio.IsEnabled = MicUnmuted.IsEnabled = editable;
+            AdaptiveTriggers.IsEnabled = Haptics.IsEnabled = MutePcAudio.IsEnabled = MicUnmuted.IsEnabled = editable;
             Lightbar.IsEnabled = Polling.IsEnabled = editable;
 
             RendererText.Text = dx12 ? "Direct3D 12"
@@ -623,11 +637,12 @@ internal sealed partial class MainWindow : Window
                 : "";
             string generator = Generator.SelectedIndex == 1 && !russian
                 ? " · Interp. ×2" : GeneratorNames[Math.Max(0, Generator.SelectedIndex)];
-            ScalingText.Text = scaling + targetBadge + (dx12 && !useDlss ? generator : "");
+            ScalingText.Text = dx12 && Upscale.SelectedIndex is >= 2 and <= 5 && !hasVsrModule
+                ? missingVsr : scaling + targetBadge + (dx12 && !useDlss ? generator : "");
 
             bool presetSettings = dx12 && Timing.SelectedIndex == 0 &&
                 Generator.SelectedIndex == 0 && Target.SelectedIndex == 0;
-            RtxPreset.Classes.Set("active", presetSettings && Upscale.SelectedIndex == RtxVsrMedium);
+            RtxPreset.Classes.Set("active", hasVsrModule && presetSettings && Upscale.SelectedIndex == RtxVsrMedium);
             StandardPreset.Classes.Set("active", presetSettings && Upscale.SelectedIndex == FsrEasu);
         }
         finally

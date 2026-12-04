@@ -568,10 +568,12 @@ int Ps5LinkReplay(QGuiApplication &app, const QString &fileName, bool fullscreen
                 fprintf(stdout, "Video visible: %s, drawable %dx%d, exposed: %s.\n",
                     visible ? "yes" : "no", qRound(window.width() * scale), qRound(window.height() * scale),
                     window.isExposed() ? "yes" : "no");
-                const bool dlssPassed = app.property("ps5linkFrameGeneration").toInt() != 2 ||
-                    (dx12 && dx12->dlssGeneratedFrames() > 0);
+                const int generation = app.property("ps5linkFrameGeneration").toInt();
+                const bool generationPassed = !generation || (dx12 && dx12->generatedFrames(generation) > 0);
                 const bool srPassed = !app.property("ps5linkDlssSr").toInt() || (dx12 && dx12->dlssSrFrames() > 0);
-                app.exit(decoded && visible && dlssPassed && srPassed ? 0 : 1);
+                if(!generationPassed)
+                    fprintf(stderr, "Offline replay: requested frame generation mode %d produced no frames.\n", generation);
+                app.exit(!decoded || !visible || !srPassed ? 1 : generationPassed ? 0 : 8);
             });
             return;
         }

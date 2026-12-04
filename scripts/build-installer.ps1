@@ -2,18 +2,35 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '1.10.7',
+    [string]$Version,
     [string]$MsysRoot = 'C:\msys64',
-    [string]$Iscc
+    [string]$Iscc,
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $release = Join-Path $root 'build-offline\release'
+if (!$OutputDirectory) { $OutputDirectory = $release }
+if (![System.IO.Path]::IsPathRooted($OutputDirectory)) {
+    $OutputDirectory = Join-Path (Get-Location).Path $OutputDirectory
+}
+$OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 $run = Join-Path $release ([Guid]::NewGuid().ToString('N'))
 $stage = Join-Path $run 'payload'
 $launcher = Join-Path $run 'launcher'
 $bash = Join-Path $MsysRoot 'usr\bin\bash.exe'
+if (!$Version) {
+    $project = [xml](Get-Content -LiteralPath (Join-Path $root 'gui/launcher/PS5Link.Launcher.csproj') -Raw)
+    $Version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid package version: $Version" }
+
+function Assert-PackageVersion([string]$Path) {
+    $info = (Get-Item -LiteralPath $Path).VersionInfo
+    $actual = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
+    if ($actual -ne $Version) { throw "Expected $Version in $Path, found $actual" }
+}
 
 if (-not $Iscc) {
     $Iscc = @(
@@ -26,7 +43,7 @@ if (-not $Iscc) { throw 'Inno Setup 6.6 or newer is required. Pass -Iscc if inst
 $Iscc = (Resolve-Path -LiteralPath $Iscc).Path
 if (-not (Test-Path -LiteralPath $bash -PathType Leaf)) { throw "MSYS2 bash not found at $bash" }
 
-New-Item -ItemType Directory -Path $stage, $launcher -Force | Out-Null
+New-Item -ItemType Directory -Path $stage, $launcher, $OutputDirectory -Force | Out-Null
 Push-Location -LiteralPath $root
 try {
     $env:MSYSTEM = 'MINGW64'
@@ -40,15 +57,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Launcher publish failed.' }
 
     $launcherNotices = Join-Path $stage 'LICENSES\AvaloniaLauncher'
+    Assert-PackageVersion (Join-Path $stage 'PS5Link.exe')
+    Assert-PackageVersion (Join-Path $launcher 'PS5LinkLauncher.exe')
     New-Item -ItemType Directory -Path $launcherNotices -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $launcher 'PS5LinkLauncher.exe') -Destination $stage
     Copy-Item -Path (Join-Path $launcher 'licenses\*.txt') -Destination $launcherNotices
     Copy-Item -LiteralPath 'COPYING', 'LICENSES\AGPL-3.0-only-OpenSSL.txt' -Destination (Join-Path $stage 'LICENSES')
 
-    & $Iscc "/DPackageDir=$stage" "/DPackageVersion=$Version" "/O$release" (Join-Path $root 'installer\PS5Link.iss')
+    & $Iscc "/DPackageDir=$stage" "/DPackageVersion=$Version" "/O$OutputDirectory" (Join-Path $root 'installer\PS5Link.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 
-    $file = Join-Path $release "PS5Link-$Version-win-x64-setup.exe"
+    $file = Join-Path $OutputDirectory "PS5Link-$Version-win-x64-setup.exe"
+    Assert-PackageVersion $file
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path $file -Leaf)" | Set-Content -LiteralPath "$file.sha256" -Encoding ascii
     Write-Output "Installer: $file"

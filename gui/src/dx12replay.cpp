@@ -127,7 +127,7 @@ struct Conversion
     float invChromaTexW, invChromaTexH;
     float lumaOffset, lumaScale, chromaOffset, chromaScale;
     float kr, kb;
-    float hdrMode, hdrPaperWhite;
+    float hdrMode, hdrPaperWhite, sourceGamut, padding;
 };
 
 Conversion colorConversion(const AVFrame &frame, const D3D12_RESOURCE_DESC &desc, int hdrPaperWhiteNits, bool hdrPassthrough)
@@ -143,8 +143,9 @@ Conversion colorConversion(const AVFrame &frame, const D3D12_RESOURCE_DESC &desc
         kr = 0.299f;
         kb = 0.114f;
     }
-    else if(frame.colorspace == AVCOL_SPC_BT2020_NCL || frame.color_trc == AVCOL_TRC_SMPTE2084
-        || frame.color_trc == AVCOL_TRC_ARIB_STD_B67)
+    else if(frame.colorspace == AVCOL_SPC_BT2020_NCL
+        || (frame.colorspace == AVCOL_SPC_UNSPECIFIED
+            && (frame.color_trc == AVCOL_TRC_SMPTE2084 || frame.color_trc == AVCOL_TRC_ARIB_STD_B67)))
     {
         kr = 0.2627f;
         kb = 0.0593f;
@@ -156,6 +157,9 @@ Conversion colorConversion(const AVFrame &frame, const D3D12_RESOURCE_DESC &desc
         hdrMode = hdrPassthrough ? 3.0f : 1.0f;
     else if(frame.color_trc == AVCOL_TRC_ARIB_STD_B67)
         hdrMode = 2.0f;
+    // Transfer function, YCbCr coefficients and RGB primaries are independent.
+    const float sourceGamut = frame.color_primaries == AVCOL_PRI_BT709 ? 1.0f
+        : frame.color_primaries == AVCOL_PRI_SMPTE432 ? 2.0f : 0.0f;
 
     const float texW = float(desc.Width);
     const float texH = float(desc.Height);
@@ -199,7 +203,7 @@ Conversion colorConversion(const AVFrame &frame, const D3D12_RESOURCE_DESC &desc
         full ? 0.0f : 16 * factor / normalizedMax, normalizedMax / (full ? fullRange : 219 * factor),
         128 * factor / normalizedMax, normalizedMax / (full ? fullRange : 224 * factor),
         kr, kb,
-        hdrMode, paperWhite,
+        hdrMode, paperWhite, sourceGamut, 0.0f,
     };
 }
 }
@@ -225,11 +229,26 @@ struct Dx12ReplayWindow::Pipeline
         ComPtr<ID3D12DescriptorHeap> color, downsample, postProcess, fsr, ambient, baselineAmbient, blit, motion, srMotion;
         std::shared_ptr<AVFrame> decoded;
         uint64_t fence = 0;
+        bool timestampPending = false;
     };
     std::array<FrameSlot, 3> frameSlots;
     unsigned nextSlot = 0;
     FrameSlot *currentSlot = nullptr;
     ComPtr<ID3D12GraphicsCommandList> graphicsCommands;
+    ComPtr<ID3D12QueryHeap> timestampQueries;
+    ComPtr<ID3D12Resource> timestampReadback;
+    uint64_t timestampFrequency = 0;
+    RingSamples gpuSubmitTime;
+    float lastGpuSubmitMs = 0.0f;
+    using ReflexCall = int (*)(ID3D12Device *);
+    using ReflexDisable = void (*)(ID3D12Device *);
+    QLibrary reflexBridge;
+    ReflexCall reflexSleep = nullptr;
+    ReflexCall reflexStatus = nullptr;
+    ReflexDisable reflexDisable = nullptr;
+    bool reflexRequested = QCoreApplication::instance()->property("ps5linkReflex").toBool()
+        || qEnvironmentVariableIntValue("PS5LINK_REFLEX") == 1;
+    RingSamples reflexSleepTime;
     ComPtr<ID3D12RootSignature> rootSignature;
     ComPtr<ID3D12PipelineState> colorPipeline, colorPipelineFp16;
     ComPtr<ID3D12PipelineState> lumaDownsamplePipeline, motionPipeline, refineMotionPipeline;
@@ -252,6 +271,7 @@ struct Dx12ReplayWindow::Pipeline
     unsigned concealedFrames = 0;
     bool hdrToneMapped = false;
     float smoothedRenderMs = 0.0f;
+    float lastPresentCallMs = 0.0f;
     std::array<float, 120> frameTimeHistory{};
     size_t frameTimeHistoryPos = 0;
     size_t frameTimeHistoryCount = 0;
@@ -346,6 +366,7 @@ struct Dx12ReplayWindow::Pipeline
     int generationMode = 0;
     bool useSm86 = false;
     bool dlssFailed = false;
+    bool dlssBridgeMissing = false;
     bool fsrFgFailed = false;
     bool historyValid = false;
     Aspect aspect = Aspect::Fit;
@@ -469,6 +490,8 @@ struct Dx12ReplayWindow::Pipeline
     ~Pipeline()
     {
         try { waitForFence(fenceValue, 3000); } catch(const std::exception &) {}
+        if(reflexSleep)
+            reflexDisable(device.Get());
         if(imgui)
         {
             ImGui::SetCurrentContext(imgui);
@@ -491,6 +514,45 @@ struct Dx12ReplayWindow::Pipeline
             CloseHandle(balancedPaceTimer);
         if(frameLatency)
             CloseHandle(frameLatency);
+    }
+
+    void paceReflex()
+    {
+        if(std::exchange(reflexRequested, false))
+        {
+            reflexBridge.setFileName(QCoreApplication::applicationDirPath() + "/PS5LinkReflex.dll");
+            const auto enable = reinterpret_cast<ReflexCall>(reflexBridge.resolve("Ps5LinkReflexEnable"));
+            const auto sleep = reinterpret_cast<ReflexCall>(reflexBridge.resolve("Ps5LinkReflexSleep"));
+            reflexStatus = reinterpret_cast<ReflexCall>(reflexBridge.resolve("Ps5LinkReflexStatus"));
+            reflexDisable = reinterpret_cast<ReflexDisable>(reflexBridge.resolve("Ps5LinkReflexDisable"));
+            if(!enable || !sleep || !reflexStatus || !reflexDisable)
+            {
+                std::fprintf(stderr, "DX12 Reflex unavailable: %s\n", qPrintable(reflexBridge.errorString()));
+                return;
+            }
+            const int status = enable(device.Get());
+            if(status != 0)
+            {
+                std::fprintf(stderr, "DX12 Reflex initialization failed (%d).\n", status);
+                return;
+            }
+            reflexSleep = sleep;
+            std::printf("DX12 Reflex low latency requested.\n");
+        }
+        if(!reflexSleep)
+            return;
+
+        QElapsedTimer time;
+        time.start();
+        const int status = reflexSleep(device.Get());
+        if(status == 0)
+            reflexSleepTime.push(time.nsecsElapsed());
+        else
+        {
+            std::fprintf(stderr, "DX12 Reflex sleep failed (%d). Restoring normal pacing.\n", status);
+            reflexDisable(device.Get());
+            reflexSleep = nullptr;
+        }
     }
 
     void initialize()
@@ -521,6 +583,7 @@ struct Dx12ReplayWindow::Pipeline
         D3D12_COMMAND_QUEUE_DESC desc{};
         desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         check(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&graphicsQueue)), "DX12 graphics queue");
+        initializeGpuTimestamps();
         const D3D12_DESCRIPTOR_HEAP_DESC shaderViews3{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
         const D3D12_DESCRIPTOR_HEAP_DESC shaderViews12{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 12,
@@ -639,13 +702,15 @@ struct Dx12ReplayWindow::Pipeline
             destroyVsrEx = reinterpret_cast<DestroyVsrEx>(bridge.resolve("Ps5LinkDx12VsrDestroyEx"));
             if(!createVsr || !evaluateVsr || !destroyVsr)
             {
-                std::fprintf(stderr, "DX12 RTX VSR bridge unavailable. Using DX12 shader scaling.\n");
+                const bool missing = !QFileInfo::exists(bridge.fileName());
+                std::fprintf(stderr, "DX12 RTX VSR bridge unavailable: %s. Using DX12 shader scaling.\n",
+                    qPrintable(bridge.errorString()));
                 createVsr = nullptr;
                 createVsrEx = nullptr;
                 evaluateVsr = nullptr;
                 destroyVsr = nullptr;
                 destroyVsrEx = nullptr;
-                vsrError = unsigned(HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND));
+                vsrError = unsigned(HRESULT_FROM_WIN32(missing ? ERROR_MOD_NOT_FOUND : ERROR_PROC_NOT_FOUND));
                 vsrQuality = 0;
             }
         }
@@ -966,10 +1031,15 @@ struct Dx12ReplayWindow::Pipeline
             videoHistoryFormat = DXGI_FORMAT_UNKNOWN;
             motionTexture.Reset();
             motionRefinedTexture.Reset();
-            dlssMotionTexture.Reset();
-            dlssDepth.Reset();
-            dlssGenerated.Reset();
-            dlssReal.Reset();
+            // The first swapchain can match a generator prepared before video arrived.
+            // Keep its input/output textures for as long as we keep that context.
+            if(hwndChanged || !((dlss && dlssSize == size) || (fsrFg && fsrFgSize == size)))
+            {
+                dlssMotionTexture.Reset();
+                dlssDepth.Reset();
+                dlssGenerated.Reset();
+                dlssReal.Reset();
+            }
         }
         if(dlss && (hwndChanged || dlssSize != size))
             releaseDlss(vsr == nullptr);
@@ -1615,6 +1685,7 @@ struct Dx12ReplayWindow::Pipeline
         if(dlss)
             return;
         const auto base = QCoreApplication::applicationDirPath();
+        dlssBridgeMissing = !QFileInfo::exists(base + "/PS5LinkDlssFg.dll");
         if(!dlssBridge.isLoaded())
             dlssBridge.setFileName(base + "/PS5LinkDlssFg.dll");
         auto create = reinterpret_cast<CreateDlss>(dlssBridge.resolve("Ps5LinkDlssFgCreate"));
@@ -1694,6 +1765,15 @@ struct Dx12ReplayWindow::Pipeline
 
     void prepareEffects(QSize input, QSize output, qreal refreshRate)
     {
+        if(!srModel && generationMode == 1 && refreshRate >= 119 && !output.isEmpty())
+        {
+            try { initializeInterpolation(); }
+            catch(const std::exception &failure)
+            {
+                generationMode = 0;
+                std::fprintf(stderr, "DX12 interpolation unavailable: %s\n", failure.what());
+            }
+        }
         // FG must initialize first on the shared NGX device. A failed FG
         // creation shuts down NGX and would invalidate an existing VSR handle.
         if(!srModel && generationMode == 2 && !dlssFailed && refreshRate >= 119 && !output.isEmpty())
@@ -2009,8 +2089,7 @@ struct Dx12ReplayWindow::Pipeline
         const bool padChg = hudGamepadCharging.load();
         const bool padFull = hudGamepadFull.load();
         const bool padConnected = hudGamepadConnected.load();
-        const ImVec4 liveDotColor = (smoothedRenderMs > 15.5f || lossPctLive >= 1.0f) ? tint(1.0f, 0.27f, 0.23f)
-            : smoothedRenderMs > 12.0f ? tint(1.0f, 0.62f, 0.04f)
+        const ImVec4 liveDotColor = lossPctLive >= 1.0f ? tint(1.0f, 0.27f, 0.23f)
             : tint(0.19f, 0.82f, 0.35f);
 
         auto drawStatusDot = [](const ImVec4 &col, float radius = 4.0f) {
@@ -2114,8 +2193,7 @@ struct Dx12ReplayWindow::Pipeline
             ImGui::Begin("Stream statistics", nullptr, ImGuiWindowFlags_NoDecoration |
                 ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
             const float lossPctHeader = hudPacketLossPct.load();
-            const ImVec4 dotColor = (smoothedRenderMs > 15.5f || lossPctHeader >= 1.0f) ? ImVec4(1.0f, 0.27f, 0.23f, 1.0f)
-                : smoothedRenderMs > 12.0f ? ImVec4(1.0f, 0.62f, 0.04f, 1.0f)
+            const ImVec4 dotColor = lossPctHeader >= 1.0f ? ImVec4(1.0f, 0.27f, 0.23f, 1.0f)
                 : ImVec4(0.19f, 0.82f, 0.35f, 1.0f);
             drawStatusDot(dotColor, 4.0f);
             ImGui::SameLine(0.0f, 6.0f);
@@ -2130,11 +2208,10 @@ struct Dx12ReplayWindow::Pipeline
             ImGui::Text(ui("Output %.1f FPS   %d x %d   %.0f Hz%s", "Вывод %.1f кадр/с   %d × %d   %.0f Гц%s"), displayedFps, size.width(), size.height(), refreshRate, hdrTag);
             if(smoothedRenderMs > 0.01f)
             {
-                const ImVec4 color = smoothedRenderMs > 15.5f ? ImVec4(1.0f, 0.27f, 0.23f, 1.0f)
-                    : smoothedRenderMs > 12.0f ? ImVec4(1.0f, 0.62f, 0.04f, 1.0f)
-                    : ImVec4(0.19f, 0.82f, 0.35f, 1.0f);
-                ImGui::TextColored(color, ui("Render %.2f ms%s", "Рендер %.2f мс%s"), smoothedRenderMs,
-                    smoothedRenderMs > 15.5f ? ui(" (GPU load high)", " (высокая нагрузка GPU)") : "");
+                ImGui::Text(ui("Render to Present return: %.2f ms", "Рендер до возврата Present: %.2f мс"), smoothedRenderMs);
+                ImGui::Text(ui("Last Present call: %.2f ms", "Последний вызов Present: %.2f мс"), lastPresentCallMs);
+                if(lastGpuSubmitMs > 0.0f)
+                    ImGui::Text(ui("GPU graphics submission: %.2f ms", "GPU, пакет команд: %.2f мс"), lastGpuSubmitMs);
                 if(frameTimeHistoryCount >= 8)
                 {
                     const int count = int(frameTimeHistoryCount);
@@ -2151,8 +2228,14 @@ struct Dx12ReplayWindow::Pipeline
                 ImGui::Text(ui("RTX VSR active (quality %d) | %dx%d", "RTX VSR активно (качество %d) | %dx%d"), vsrQuality, upscaleSize.width(), upscaleSize.height());
             else if(usingFsr)
                 ImGui::Text("AMD FSR 1.0 (EASU) | CAS %d%%", int(std::lround(activeSharpness * 100.0f)));
+            else if(vsrError == unsigned(HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)))
+                ImGui::TextDisabled(ui("RTX VSR module missing. Shader scaling active.", "Модуль RTX VSR отсутствует. Работает шейдер DX12."));
             else if(vsrError)
                 ImGui::Text(ui("RTX VSR failed (0x%08x). Shader scaling active.", "Ошибка RTX VSR (0x%08x). Работает шейдер DX12."), vsrError);
+            else if(vsrQuality)
+                ImGui::TextDisabled(ui("Shader scaling active. RTX VSR needs larger output.", "Работает шейдер DX12. Для RTX VSR нужен больший вывод."));
+            else if(srFailed)
+                ImGui::TextDisabled(ui("DLSS SR failed. Shader scaling active.", "Ошибка DLSS SR. Работает шейдер DX12."));
             if(generationMode == 2 && dlssFrames > dlssFramesAtSelection)
                 ImGui::Text(ui("DLSS FG 2x active (%s)", "DLSS FG ×2 активно (%s)"), useSm86 ? "SM86" : "NVIDIA");
             else if(generationMode == 3 && fsrFgFrames > fsrFgFramesAtSelection)
@@ -2170,16 +2253,10 @@ struct Dx12ReplayWindow::Pipeline
                     lastCorruptTime.start();
                 }
                 const bool recentCorrupt = lastCorruptTime.isValid() && lastCorruptTime.elapsed() < 3000;
-                if(smoothedRenderMs > 15.5f)
-                    ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), ui("Status: GPU overload (lower upscale/FG)", "Перегрузка GPU (снизьте апскейл или FG)"));
-                else if(lossPct >= 1.0f)
+                if(lossPct >= 1.0f)
                     ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), ui("Status: Network packet loss (%.1f%%)", "Потери пакетов (%.1f%%)"), lossPct);
                 else if(recentCorrupt)
                     ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), ui("Status: Decoder frame corruption", "Декодер получил повреждённый кадр"));
-                else if(smoothedRenderMs > 12.0f)
-                    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.30f, 1.0f), ui("Status: Elevated GPU load (%.1f ms)", "Повышенная нагрузка GPU (%.1f мс)"), smoothedRenderMs);
-                else
-                    ImGui::TextColored(ImVec4(0.47f, 0.87f, 0.65f, 1.0f), ui("Status: Smooth (OK)", "Плавное воспроизведение"));
             }
             if(showLightbarOverlay.load())
             {
@@ -2551,7 +2628,7 @@ struct Dx12ReplayWindow::Pipeline
                     bool hud = showHud.load();
                     if(toggle(ui("Full performance HUD", "Полная статистика (HUD)"), hud))
                         overlayAction(Hud, hud);
-                    ImGui::TextDisabled(ui("%d × %d @ %.0f Hz  ·  Render %.1f ms", "%d × %d @ %.0f Гц  ·  Рендер %.1f мс"),
+                    ImGui::TextDisabled(ui("%d × %d @ %.0f Hz  ·  Render to Present return %.1f ms", "%d × %d @ %.0f Гц  ·  Рендер до возврата Present %.1f мс"),
                         size.width(), size.height(), refreshRate, smoothedRenderMs);
                     endColumns(tbl);
                     break;
@@ -2594,6 +2671,8 @@ struct Dx12ReplayWindow::Pipeline
                         ImGui::AlignTextToFramePadding();
                         ImGui::TextColored(tint(0.19f, 0.82f, 0.35f), ui("AMD FSR 1.0 (EASU) active", "AMD FSR 1.0 (EASU) активно"));
                     }
+                    else if(vsrError == unsigned(HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)))
+                        ImGui::TextDisabled(ui("RTX VSR module missing. Shader scaling active.", "Модуль RTX VSR отсутствует. Работает шейдер DX12."));
                     else if(vsrError)
                         ImGui::TextColored(tint(1.0f, 0.62f, 0.04f), ui("RTX VSR failed (0x%08x).", "Ошибка RTX VSR (0x%08x)."), vsrError);
                     else if(vsrQuality && !srModel)
@@ -2630,7 +2709,9 @@ struct Dx12ReplayWindow::Pipeline
                     if(srModel && srFailed)
                         ImGui::TextColored(tint(1.0f, 0.62f, 0.04f), ui("DLSS SR unavailable.", "DLSS SR недоступен."));
                     if(generationMode == 2 && dlssFailed)
-                        ImGui::TextColored(tint(1.0f, 0.62f, 0.04f), ui("DLSS FG unavailable.", "DLSS FG недоступна."));
+                        ImGui::TextColored(tint(1.0f, 0.62f, 0.04f), dlssBridgeMissing
+                            ? ui("DLSS FG module missing.", "Модуль DLSS FG отсутствует.")
+                            : ui("DLSS FG unavailable.", "DLSS FG недоступна."));
                     if(generationMode == 3 && fsrFgFailed)
                         ImGui::TextColored(tint(1.0f, 0.62f, 0.04f), ui("FSR FG unavailable.", "FSR FG недоступна."));
                     endColumns(tbl);
@@ -2722,9 +2803,6 @@ struct Dx12ReplayWindow::Pipeline
                             bat >= 0 ? bat : 0,
                             full ? ui(" (Full)", " (Полный)") : (chg ? ui(" (Charging)", " (Зарядка)") : ""),
                             hp ? (hsMic ? ui(" | Headset", " | Гарнитура") : ui(" | Headphones", " | Наушники")) : "");
-                        bool btSpk = Ds5BtManager::instance().isSpeakerAudioEnabled();
-                        if(toggle(ui("DualSense BT speaker audio", "Звук на динамик DualSense (BT)"), btSpk))
-                            Ds5BtManager::instance().setSpeakerAudioEnabled(btSpk);
                     }
 
                     nextColumn(tbl);
@@ -2815,11 +2893,56 @@ struct Dx12ReplayWindow::Pipeline
         transition(commands, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
     }
 
+    void initializeGpuTimestamps()
+    {
+        if(FAILED(graphicsQueue->GetTimestampFrequency(&timestampFrequency)) || !timestampFrequency)
+            return;
+        D3D12_QUERY_HEAP_DESC queries{};
+        queries.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        queries.Count = UINT(frameSlots.size()) * 2;
+        if(FAILED(device->CreateQueryHeap(&queries, IID_PPV_ARGS(&timestampQueries))))
+            return;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width = queries.Count * sizeof(uint64_t);
+        desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if(FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&timestampReadback))))
+            timestampQueries.Reset();
+    }
+
+    void collectGpuTimestamp(FrameSlot &slot)
+    {
+        if(!std::exchange(slot.timestampPending, false))
+            return;
+        const size_t offset = size_t(&slot - frameSlots.data()) * 2 * sizeof(uint64_t);
+        const D3D12_RANGE range{offset, offset + 2 * sizeof(uint64_t)};
+        void *mapped = nullptr;
+        if(FAILED(timestampReadback->Map(0, &range, &mapped)))
+            return;
+        uint64_t pair[2];
+        std::memcpy(pair, static_cast<const uint8_t *>(mapped) + offset, sizeof(pair));
+        const D3D12_RANGE noWrites{0, 0};
+        timestampReadback->Unmap(0, &noWrites);
+        if(pair[1] > pair[0])
+        {
+            const auto elapsedNs = qint64(double(pair[1] - pair[0]) * 1e9 / timestampFrequency);
+            gpuSubmitTime.push(elapsedNs);
+            lastGpuSubmitMs = float(elapsedNs) / 1e6f;
+        }
+    }
+
     void beginFrame()
     {
         currentSlot = &frameSlots[nextSlot];
         nextSlot = (nextSlot + 1) % frameSlots.size();
         waitForFence(currentSlot->fence);
+        collectGpuTimestamp(*currentSlot);
         currentSlot->decoded.reset();
         graphicsAllocator = currentSlot->allocator;
         views = currentSlot->color;
@@ -2832,10 +2955,20 @@ struct Dx12ReplayWindow::Pipeline
         srViews = currentSlot->srMotion;
         check(graphicsAllocator->Reset(), "DX12 graphics allocator reset");
         check(graphicsCommands->Reset(graphicsAllocator.Get(), nullptr), "DX12 graphics reset");
+        if(timestampQueries)
+            graphicsCommands->EndQuery(timestampQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                UINT(currentSlot - frameSlots.data()) * 2);
     }
 
     HRESULT submit(const AVFrame *frame, bool display = true)
     {
+        if(timestampQueries && display)
+        {
+            const auto first = UINT(currentSlot - frameSlots.data()) * 2;
+            graphicsCommands->EndQuery(timestampQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first + 1);
+            graphicsCommands->ResolveQueryData(timestampQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, 2,
+                timestampReadback.Get(), first * sizeof(uint64_t));
+        }
         check(graphicsCommands->Close(), "DX12 graphics close");
         if(frame)
         {
@@ -2852,6 +2985,7 @@ struct Dx12ReplayWindow::Pipeline
         graphicsQueue->ExecuteCommandLists(1, &graphicsList);
         check(graphicsQueue->Signal(graphicsFence.Get(), fence), "DX12 signal graphics fence");
         currentSlot->fence = fence;
+        currentSlot->timestampPending = timestampQueries && display;
         const bool tear = presentMode.load() == 0 && tearingSupported;
         HRESULT presented = S_OK;
         if(display)
@@ -2861,7 +2995,9 @@ struct Dx12ReplayWindow::Pipeline
             presented = swapchain->Present(tear ? 0 : 1, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
             if(presented == S_OK)
             {
-                presentCalls.push(call.nsecsElapsed());
+                const auto elapsed = call.nsecsElapsed();
+                presentCalls.push(elapsed);
+                lastPresentCallMs = float(elapsed) / 1e6f;
                 hasPresentPermit = false;
             }
             else if(presented == DXGI_STATUS_OCCLUDED)
@@ -3334,6 +3470,7 @@ struct Dx12ReplayWindow::RenderWorker
     std::atomic<int> requestedVsr{-1}, requestedSr{-1}, requestedFsr{-1}, requestedGeneration{-1};
     std::atomic<int> requestedAspect{-1}, requestedUpscaleHeight{-1};
     std::atomic<unsigned> presented{0}, generated{0}, dlssGenerated{0}, dlssUpscaled{0};
+    std::atomic<unsigned> interpolated{0}, fsrGenerated{0};
     RingSamples queuedToPresent;
     std::mutex viewportMutex;
     HWND hwnd = nullptr;
@@ -3470,6 +3607,7 @@ struct Dx12ReplayWindow::RenderWorker
         const auto revert = qScopeGuard([&] { if(mmcss) AvRevertMmThreadCharacteristics(mmcss); });
         unsigned previousDropCount = 0;
         uint64_t lastSequence = 0;
+        std::array<int, 5> lastColor{-1, -1, -1, -1, -1};
         bool first = true;
         auto nextBalancedFrame = std::chrono::steady_clock::time_point{};
         constexpr auto frameInterval = std::chrono::microseconds(16667);
@@ -3559,6 +3697,8 @@ struct Dx12ReplayWindow::RenderWorker
                             }
                         }
                     }
+                    if(!stopping.load() && !pipeline.showMenu.load() && (pending.load() || previous.load()))
+                        pipeline.paceReflex();
                     std::unique_ptr<Work> job(previous.exchange(nullptr));
                     if(job && (pacing == 0 || job->sequence <= lastSequence
                             || std::chrono::steady_clock::now() - job->queued > std::chrono::milliseconds(8)))
@@ -3578,11 +3718,32 @@ struct Dx12ReplayWindow::RenderWorker
                             job->continuous && drops == previousDropCount && (lastSequence == 0 || job->sequence == lastSequence + 1), hz);
                         lastSequence = job->sequence;
                         if(shown)
+                        {
                             queuedToPresent.push(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now() - job->queued).count());
+                            const auto &frame = *job->frame;
+                            const int outputHdr = pipeline.hdrPassthroughActive ? 2 : pipeline.hdrToneMapped ? 1 : 0;
+                            const std::array<int, 5> color{frame.colorspace, frame.color_primaries,
+                                frame.color_trc, frame.color_range, outputHdr};
+                            if(color != lastColor)
+                            {
+                                lastColor = color;
+                                const char *output = outputHdr == 2 ? "HDR10 PQ / BT.2020"
+                                    : outputHdr == 1 ? "HDR to SDR" : "SDR";
+                                const auto line = QStringLiteral("DX12 color: matrix=%1 primaries=%2 transfer=%3 range=%4, output=%5")
+                                    .arg(color[0]).arg(color[1]).arg(color[2]).arg(color[3]).arg(QString::fromLatin1(output)).toUtf8();
+                                std::printf("%s\n", line.constData());
+                                QMetaObject::invokeMethod(window, [target = window, line] {
+                                    if(target->session)
+                                        CHIAKI_LOGI(target->session->GetChiakiLog(), "%s", line.constData());
+                                }, Qt::QueuedConnection);
+                            }
+                        }
                         presented.store(pipeline.presentedFrames);
                         generated.store(pipeline.generatedFrames);
                         dlssGenerated.store(pipeline.dlssFrames);
+                        fsrGenerated.store(pipeline.fsrFgFrames);
+                        interpolated.store(pipeline.generatedFrames - pipeline.dlssFrames - pipeline.fsrFgFrames);
                         dlssUpscaled.store(pipeline.srFrames);
                         previousDropCount = drops;
                         if(shown && first)
@@ -3898,11 +4059,6 @@ void Dx12ReplayWindow::setFrameGeneration(int mode)
     SetEvent(worker->wake);
 }
 
-unsigned Dx12ReplayWindow::dlssGeneratedFrames() const
-{
-    return worker->dlssGenerated.load();
-}
-
 unsigned Dx12ReplayWindow::dlssSrFrames() const
 {
     return worker->dlssUpscaled.load();
@@ -4003,11 +4159,12 @@ void Dx12ReplayWindow::refreshOverlay()
         pipeline->hudRttMs.store(float(session->GetRttMs()));
         pipeline->hudCorruptFrames.store(session->GetCorruptDecodedFrames());
         pipeline->overlayMic.store(!session->GetMuted());
-        const auto text = tr("Video %1 Mbps | RTT %2 ms | Packet loss %3%\n%4")
+        const auto text = tr("Video %1 Mbps | RTT %2 ms | Packet loss %3%\n%4\nRender queue replaced %5 frame(s)")
             .arg(session->GetMeasuredBitrate(), 0, 'f', 2)
             .arg(session->GetRttMs(), 0, 'f', 1)
             .arg(session->GetAveragePacketLoss() * 100, 0, 'f', 2)
-            .arg(session->GetRecoveryStats()).toUtf8();
+            .arg(session->GetRecoveryStats())
+            .arg(worker->dropped.load()).toUtf8();
         std::atomic_store(&pipeline->hudText, std::make_shared<const std::string>(text.constData(), text.size()));
     }
 }
@@ -4448,16 +4605,29 @@ void Dx12ReplayWindow::report()
             std::printf("DX12 intermediate scaling: %u downsampled frames.\n", pipeline->supersampledFrames);
         std::printf("DX12 render mailbox: %u replaced frames, %u arrivals less than 10 ms apart.\n",
             worker->dropped.load(), worker->closeArrivals.load());
-        const auto reportPercentiles = [](const char *name, const RingSamples &ring) {
+        auto *sessionLog = session ? session->GetChiakiLog() : nullptr;
+        if(sessionLog)
+            CHIAKI_LOGI(sessionLog, "Stream summary: %.2f Mbps, RTT %.1f ms, recent packet loss %.2f%%, lost video frames %d, render queue replacements %u",
+                session->GetMeasuredBitrate(), session->GetRttMs(), session->GetAveragePacketLoss() * 100.0,
+                session->GetFramesLost(), worker->dropped.load());
+        const auto reportPercentiles = [sessionLog](const char *name, const RingSamples &ring) {
             if(ring.empty())
                 return;
             const auto times = ring.sortedCopy();
-            std::printf("DX12 %s p50 %.2f ms, p95 %.2f ms, p99 %.2f ms.\n", name,
-                times[(times.size() - 1) / 2] / 1e6, times[(times.size() - 1) * 95 / 100] / 1e6,
-                times[(times.size() - 1) * 99 / 100] / 1e6);
+            const double p50 = times[(times.size() - 1) / 2] / 1e6;
+            const double p95 = times[(times.size() - 1) * 95 / 100] / 1e6;
+            const double p99 = times[(times.size() - 1) * 99 / 100] / 1e6;
+            std::printf("DX12 %s p50 %.2f ms, p95 %.2f ms, p99 %.2f ms.\n", name, p50, p95, p99);
+            if(sessionLog)
+                CHIAKI_LOGI(sessionLog, "DX12 %s p50 %.2f ms, p95 %.2f ms, p99 %.2f ms.", name, p50, p95, p99);
         };
         reportPercentiles("queue to Present return", worker->queuedToPresent);
         reportPercentiles("Present call", pipeline->presentCalls);
+        reportPercentiles("GPU graphics submission", pipeline->gpuSubmitTime);
+        if(pipeline->reflexSleep)
+            std::printf("DX12 Reflex driver status: %d (1 = low latency enabled).\n",
+                pipeline->reflexStatus(pipeline->device.Get()));
+        reportPercentiles("Reflex sleep", pipeline->reflexSleepTime);
         reportPercentiles("FG half-frame spacing", pipeline->fgSpacing);
     }
 }
@@ -4468,7 +4638,13 @@ unsigned Dx12ReplayWindow::presentedFrames() const
     return worker->presented.load();
 }
 
-unsigned Dx12ReplayWindow::generatedFrames() const
+unsigned Dx12ReplayWindow::generatedFrames(int mode) const
 {
-    return worker->generated.load();
+    switch(mode)
+    {
+        case 1: return worker->interpolated.load();
+        case 2: return worker->dlssGenerated.load();
+        case 3: return worker->fsrGenerated.load();
+        default: return worker->generated.load();
+    }
 }

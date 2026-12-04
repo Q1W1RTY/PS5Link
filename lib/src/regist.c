@@ -602,6 +602,7 @@ static chiaki_socket_t regist_search_connect(ChiakiRegist *regist, struct addrin
 		}
 		else
 		{
+			chiaki_socket_bypass_tun(sock, send_addr, regist->log);
 			int r = connect(sock, send_addr, *send_addr_len);
 			if(r < 0)
 			{
@@ -644,6 +645,7 @@ static ChiakiErrorCode regist_request_connect(ChiakiRegist *regist, const struct
 		return CHIAKI_ERR_NETWORK;
 	}
 
+	chiaki_socket_bypass_tun(sock, addr, regist->log);
 	ChiakiErrorCode err = chiaki_socket_set_nonblock(sock, true);
 	if(err != CHIAKI_ERR_SUCCESS)
 	{

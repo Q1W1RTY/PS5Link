@@ -829,6 +829,7 @@ static ChiakiErrorCode session_thread_request_session(ChiakiSession *session, Ch
 				continue;
 			}
 
+			chiaki_socket_bypass_tun(session_sock, sa, session->log);
 			ChiakiErrorCode err = chiaki_socket_set_nonblock(session_sock, true);
 			if(err != CHIAKI_ERR_SUCCESS)
 			{

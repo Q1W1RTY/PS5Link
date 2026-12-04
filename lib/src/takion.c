@@ -379,7 +379,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 			ret = CHIAKI_ERR_NETWORK;
 			goto error_pipe;
 		}
-		chiaki_socket_bypass_tun(takion->sock, info->sa->sa_family, takion->log);
+		chiaki_socket_bypass_tun(takion->sock, info->sa, takion->log);
 		int r = 0;
 		ret = takion_configure_socket_buffers(takion);
 		if(ret != CHIAKI_ERR_SUCCESS)
@@ -463,6 +463,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 		}
 	}
 
+	chiaki_socket_log_route(takion->sock, info->protocol_version == 7 ? "MTU probe UDP" : "stream UDP", takion->log);
 	takion->qos_flow_id = chiaki_socket_apply_qos(takion->sock, takion->log);
 	err = chiaki_thread_create(&takion->thread, takion_thread_func, takion);
 	if(err != CHIAKI_ERR_SUCCESS)

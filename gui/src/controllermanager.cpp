@@ -586,9 +586,37 @@ void Controller::UpdateState(SDL_Event event)
 			{
 				emit NewButtonMapping(QString("b%1").arg(QString::number(event.jbutton.button)));
 				updating_mapping_button = false;
+				return;
 			}
-			return;
+			[[fallthrough]];
 		case SDL_JOYBUTTONUP:
+#if defined(PS5LINK_BUILD) && defined(_WIN32)
+			if(controller && (is_dualsense || is_dualsense_edge))
+			{
+				const auto binding = SDL_GameControllerGetBindForButton(controller, SDL_CONTROLLER_BUTTON_TOUCHPAD);
+				bool touchpad = binding.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON && binding.value.button == event.jbutton.button;
+				if(binding.bindType == SDL_CONTROLLER_BINDTYPE_NONE)
+				{
+					// SDL2-compat uses SDL3 HIDAPI's physical DualSense button layout.
+					// An older custom mapping may omit the touchpad logical button.
+					SDL_version version{};
+					SDL_GetVersion(&version);
+					const auto guid = SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(controller));
+					touchpad = version.major == 2 && version.minor == 32 && version.patch >= 50
+						&& guid.data[14] == 'h' && event.jbutton.button == 11;
+				}
+				if(touchpad)
+				{
+					const auto buttons = state.buttons;
+					if(event.type == SDL_JOYBUTTONDOWN)
+						state.buttons |= CHIAKI_CONTROLLER_BUTTON_TOUCHPAD;
+					else
+						state.buttons &= ~CHIAKI_CONTROLLER_BUTTON_TOUCHPAD;
+					if(buttons != state.buttons)
+						break;
+				}
+			}
+#endif
 			return;
 		case SDL_JOYHATMOTION:
 			if(updating_mapping_button)
@@ -676,8 +704,14 @@ inline bool Controller::HandleButtonEvent(SDL_ControllerButtonEvent event) {
 			ps_btn = CHIAKI_CONTROLLER_BUTTON_PS;
 			break;
 		case SDL_CONTROLLER_BUTTON_MISC1:
-			micbutton_push = true;
-			break;
+			if(event.type == SDL_CONTROLLERBUTTONDOWN)
+				micbutton_push = true;
+			else if(micbutton_push)
+			{
+				micbutton_push = false;
+				emit MicButtonPush();
+			}
+			return false;
 		case SDL_CONTROLLER_BUTTON_PADDLE1:
 			return false;
 		case SDL_CONTROLLER_BUTTON_PADDLE2:
@@ -695,21 +729,9 @@ inline bool Controller::HandleButtonEvent(SDL_ControllerButtonEvent event) {
 			return false;
 		}
 	if(event.type == SDL_CONTROLLERBUTTONDOWN)
-	{
-		if(!micbutton_push)
-			state.buttons |= ps_btn;
-	}
+		state.buttons |= ps_btn;
 	else
-	{
-		if(micbutton_push)
-		{
-			micbutton_push = false;
-			emit MicButtonPush();
-			return false;
-		}
-		else
-			state.buttons &= ~ps_btn;
-	}
+		state.buttons &= ~ps_btn;
 	return true;
 }
 

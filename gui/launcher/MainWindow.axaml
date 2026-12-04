@@ -140,7 +140,7 @@
                   FontSize="14" HorizontalAlignment="Center" Click="StartClient" />
           <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
             <Button x:Name="RtxPreset" Classes="preset" Content="{DynamicResource LangRtxPreset}"
-                    ToolTip.Tip="{DynamicResource LangRtxPresetTip}" Click="SelectRtxPreset" />
+                    ToolTip.ShowOnDisabled="True" Click="SelectRtxPreset" />
             <Button x:Name="StandardPreset" Grid.Column="1" Classes="preset" Content="{DynamicResource LangStandardPreset}"
                     ToolTip.Tip="{DynamicResource LangStandardPresetTip}" Click="SelectStandardPreset" />
           </Grid>
@@ -171,16 +171,16 @@
               <ComboBox x:Name="Upscale" Grid.Row="2" Grid.Column="1" SelectedIndex="3" AutomationProperties.Name="{DynamicResource LangUpscaling}"
                          Classes="settingHelp" ToolTip.Tip="{DynamicResource LangUpscalingHelp}"
                          AutomationProperties.HelpText="{DynamicResource LangUpscalingHelp}">
-                <ComboBoxItem Content="{DynamicResource LangDefault}" /><ComboBoxItem Content="AMD FSR 1.0 (EASU)" />
+                <ComboBoxItem Content="{DynamicResource LangDefault}" /><ComboBoxItem x:Name="UpscaleFsr" Classes="settingHelp" Content="AMD FSR 1.0 (EASU)" />
                 <ComboBoxItem Content="RTX VSR Low" /><ComboBoxItem Content="RTX VSR Medium" /><ComboBoxItem Content="RTX VSR High" />
-                <ComboBoxItem Content="RTX VSR Ultra" /><ComboBoxItem Content="DLSS 4 SR" /><ComboBoxItem Content="DLSS 4.5 SR" />
+                <ComboBoxItem Content="RTX VSR Ultra" /><ComboBoxItem x:Name="UpscaleDlss4" Classes="settingHelp" Content="DLSS 4 SR" /><ComboBoxItem x:Name="UpscaleDlss45" Classes="settingHelp" Content="DLSS 4.5 SR" />
               </ComboBox>
               <TextBlock Grid.Row="3" Text="{DynamicResource LangResolution}" Classes="settingHelp"
                          ToolTip.Tip="{DynamicResource LangResolutionHelp}" VerticalAlignment="Center" />
               <ComboBox x:Name="Target" Grid.Row="3" Grid.Column="1" SelectedIndex="0" AutomationProperties.Name="{DynamicResource LangResolution}"
                          Classes="settingHelp" ToolTip.Tip="{DynamicResource LangResolutionHelp}"
                          AutomationProperties.HelpText="{DynamicResource LangResolutionHelp}">
-                <ComboBoxItem Content="{DynamicResource LangOutputSize}" /><ComboBoxItem Content="{DynamicResource LangStreamSize}" />
+                <ComboBoxItem Content="{DynamicResource LangOutputSize}" /><ComboBoxItem x:Name="TargetDlaa" Classes="settingHelp" Content="{DynamicResource LangStreamSize}" />
                 <ComboBoxItem Content="{DynamicResource LangTarget1800}" /><ComboBoxItem Content="{DynamicResource LangTarget4K}" />
               </ComboBox>
             </Grid>
@@ -222,7 +222,7 @@
         <Expander Classes="category" Header="{DynamicResource LangGamepadHeader}"
                   AutomationProperties.Name="{DynamicResource LangGamepadHeader}">
           <StackPanel Margin="10,6" Spacing="5">
-            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto"
+            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto"
                   ColumnSpacing="12" RowSpacing="4">
               <TextBlock Text="{DynamicResource LangAdaptiveTriggers}" Classes="settingHelp" TextWrapping="Wrap"
                          ToolTip.Tip="{DynamicResource LangAdaptiveTriggersHelp}" VerticalAlignment="Center" />
@@ -238,23 +238,16 @@
                             Classes="settingHelp" ToolTip.Tip="{DynamicResource LangHapticsHelp}"
                             AutomationProperties.HelpText="{DynamicResource LangHapticsHelp}" />
 
-              <TextBlock Grid.Row="2" Text="{DynamicResource LangBtSpeaker}" Classes="settingHelp" TextWrapping="Wrap"
-                         ToolTip.Tip="{DynamicResource LangBtSpeakerHelp}" VerticalAlignment="Center" />
-              <ToggleSwitch x:Name="BtSpeaker" Grid.Row="2" Grid.Column="1" IsChecked="False" HorizontalAlignment="Right"
-                            AutomationProperties.Name="{DynamicResource LangBtSpeaker}"
-                            Classes="settingHelp" ToolTip.Tip="{DynamicResource LangBtSpeakerHelp}"
-                            AutomationProperties.HelpText="{DynamicResource LangBtSpeakerHelp}" />
-
-              <TextBlock Grid.Row="3" Text="{DynamicResource LangMicUnmuted}" Classes="settingHelp" TextWrapping="Wrap"
+              <TextBlock Grid.Row="2" Text="{DynamicResource LangMicUnmuted}" Classes="settingHelp" TextWrapping="Wrap"
                          ToolTip.Tip="{DynamicResource LangMicUnmutedHelp}" VerticalAlignment="Center" />
-              <ToggleSwitch x:Name="MicUnmuted" Grid.Row="3" Grid.Column="1" IsChecked="False" HorizontalAlignment="Right"
+              <ToggleSwitch x:Name="MicUnmuted" Grid.Row="2" Grid.Column="1" IsChecked="False" HorizontalAlignment="Right"
                             AutomationProperties.Name="{DynamicResource LangMicUnmuted}"
                             Classes="settingHelp" ToolTip.Tip="{DynamicResource LangMicUnmutedHelp}"
                             AutomationProperties.HelpText="{DynamicResource LangMicUnmutedHelp}" />
 
-              <TextBlock Grid.Row="4" Text="{DynamicResource LangMutePcAudio}" Classes="settingHelp" TextWrapping="Wrap"
+              <TextBlock Grid.Row="3" Text="{DynamicResource LangMutePcAudio}" Classes="settingHelp" TextWrapping="Wrap"
                          ToolTip.Tip="{DynamicResource LangMutePcAudioHelp}" VerticalAlignment="Center" />
-              <ToggleSwitch x:Name="MutePcAudio" Grid.Row="4" Grid.Column="1" IsChecked="True" HorizontalAlignment="Right"
+              <ToggleSwitch x:Name="MutePcAudio" Grid.Row="3" Grid.Column="1" IsChecked="True" HorizontalAlignment="Right"
                             AutomationProperties.Name="{DynamicResource LangMutePcAudio}"
                             Classes="settingHelp" ToolTip.Tip="{DynamicResource LangMutePcAudioHelp}"
                             AutomationProperties.HelpText="{DynamicResource LangMutePcAudioHelp}" />

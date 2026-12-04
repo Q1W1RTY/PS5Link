@@ -28,6 +28,8 @@ inline constexpr char kColorShader[] = R"(
         float kb;
         float hdrMode;       // 0 = SDR, 1 = PQ->SDR (BT.2390), 2 = HLG->SDR (BT.2390), 3 = Native HDR10 PQ passthrough
         float hdrPaperWhite; // SDR reference paper white in nits (default 203)
+        float sourceGamut;   // 0 = BT.2020, 1 = BT.709, 2 = Display P3 (D65)
+        float colorPadding;
     };
 
     struct Vertex {
@@ -91,6 +93,20 @@ inline constexpr char kColorShader[] = R"(
             -0.1245505 * c.r + 1.1328999 * c.g - 0.0083494 * c.b,
             -0.0181508 * c.r - 0.1005789 * c.g + 1.1187297 * c.b
         );
+    }
+
+    float3 sourceToBt2020(float3 c) {
+        if (sourceGamut < 0.5)
+            return c;
+        if (sourceGamut < 1.5)
+            return float3(
+                dot(c, float3(0.6274040, 0.3292830, 0.0433130)),
+                dot(c, float3(0.0690970, 0.9195400, 0.0113630)),
+                dot(c, float3(0.0163916, 0.0880132, 0.8955952)));
+        return float3(
+            dot(c, float3(0.753833, 0.198597, 0.047570)),
+            dot(c, float3(0.045744, 0.941777, 0.012479)),
+            dot(c, float3(-0.001210, 0.017602, 0.983608)));
     }
 
     float3 linearToSrgb(float3 x) {
@@ -168,15 +184,14 @@ inline constexpr char kColorShader[] = R"(
             mapped = lerp(mapped / peakC, float3(yNorm, yNorm, yNorm), desat);
         }
 
-        // Soft BT.2020 -> BT.709 gamut compression (pulls only negative channels toward BT.709 luma).
+        // Fit out-of-gamut RGB to BT.709 along a constant-luminance chroma direction.
         float3 rec709 = bt2020ToBt709(mapped);
         float l709 = saturate(dot(rec709, float3(0.2126, 0.7152, 0.0722)));
         float minC = min(rec709.r, min(rec709.g, rec709.b));
-        if (minC < 0.0) {
-            float t = (-minC) / max(l709 - minC, 1e-5);
-            rec709 = lerp(rec709, float3(l709, l709, l709), saturate(t));
-        }
-        return linearToSrgb(saturate(rec709));
+        float maxC = max(rec709.r, max(rec709.g, rec709.b));
+        float chroma = min(minC < 0.0 ? l709 / max(l709 - minC, 1e-5) : 1.0,
+            maxC > 1.0 ? (1.0 - l709) / max(maxC - l709, 1e-5) : 1.0);
+        return linearToSrgb(lerp(float3(l709, l709, l709), rec709, chroma));
     }
 
     float4 pixelMain(Vertex v) : SV_Target {
@@ -191,15 +206,18 @@ inline constexpr char kColorShader[] = R"(
 
         if (hdrMode > 0.5 && hdrMode < 2.5) {
             if (hdrMode < 1.5) {
-                float3 linNits = pqToLinear(rgb) * 10000.0;
+                float3 linNits = sourceToBt2020(pqToLinear(rgb)) * 10000.0;
                 rgb = toneMapBt2390(linNits, 4000.0, hdrPaperWhite);
             } else {
                 // ITU-R BT.2100 HLG inverse OETF + system gamma OOTF (gamma ~1.2 for 1000 nit reference).
-                float3 e = hlgToLinear(rgb);
+                float3 e = sourceToBt2020(hlgToLinear(rgb));
                 float ys = dot(e, float3(0.2627, 0.6780, 0.0593));
                 float3 linNits = e * pow(max(ys, 1e-6), 0.2) * 1000.0;
                 rgb = toneMapBt2390(linNits, 1000.0, hdrPaperWhite);
             }
+        } else if (hdrMode > 2.5 && sourceGamut > 0.5) {
+            float3 c = sourceToBt2020(pqToLinear(rgb));
+            rgb = float3(linearToPqScalar(c.r), linearToPqScalar(c.g), linearToPqScalar(c.b));
         }
         return float4(rgb, 1.0);
     }
@@ -395,6 +413,8 @@ inline constexpr char kInterpolationShader[] = R"(
     float4 estimateMotionCoarse(Vertex v) : SV_Target {
         float2 best = 0;
         float bestCost = matchBlockCoarse(v.uv, 0);
+        // A perfect stationary match cannot be beaten by a shifted candidate.
+        [branch] if (bestCost == 0.0) return float4(0, 0, 0, 1);
         // Steps in 1/4-res pixels = {16, 8, 4, 2} full-res half-shifts -> +/-60 px full range.
         const float steps[4] = { 4.0, 2.0, 1.0, 0.5 };
         [unroll] for (int level = 0; level < 4; ++level) {
@@ -414,6 +434,8 @@ inline constexpr char kInterpolationShader[] = R"(
     }
 
     float4 refineMotion(Vertex v) : SV_Target {
+        float zeroCost = matchCross(v.uv, 0, 2.0);
+        [branch] if (zeroCost == 0.0) return float4(0, 0, 0, 1);
         float2 best = motion.SampleLevel(linearClamp, v.uv, 0).xy;
         float bestCost = matchCross(v.uv, best * pixelSize, 2.0) + dot(abs(best), float2(0.00025, 0.00025));
 
@@ -421,7 +443,6 @@ inline constexpr char kInterpolationShader[] = R"(
             float2(-motionPixelSize.x, 0), float2(motionPixelSize.x, 0),
             float2(0, -motionPixelSize.y), float2(0, motionPixelSize.y)
         };
-        float zeroCost = matchCross(v.uv, 0, 2.0);
         if (zeroCost < bestCost) { bestCost = zeroCost; best = 0; }
 
         [unroll] for (int n = 0; n < 4; ++n) {
@@ -556,8 +577,26 @@ inline constexpr char kPostProcessShader[] = R"(
     }
 
     float3 applyColorGrading(float3 c) {
-        if (hdrPassthrough > 0.5)
-            return c;
+        if (hdrPassthrough > 0.5) {
+            if (abs(saturation - 1.0) <= 0.005)
+                return c;
+            const float m1 = 0.1593017578125;
+            const float m2 = 78.84375;
+            const float c1 = 0.8359375;
+            const float c2 = 18.8515625;
+            const float c3 = 18.6875;
+            float3 pq = pow(max(c, 0.0), 1.0 / m2);
+            float3 linearRgb = pow(max(pq - c1, 0.0) / max(c2 - c3 * pq, 1e-6), 1.0 / m1);
+            float y = saturate(dot(linearRgb, float3(0.2627, 0.6780, 0.0593)));
+            float3 delta = linearRgb - y;
+            float minDelta = min(delta.r, min(delta.g, delta.b));
+            float maxDelta = max(delta.r, max(delta.g, delta.b));
+            float gain = min(saturation, min(
+                minDelta < 0.0 ? y / -minDelta : saturation,
+                maxDelta > 0.0 ? (1.0 - y) / maxDelta : saturation));
+            float3 encoded = pow(saturate(y + gain * delta), m1);
+            return pow(saturate((c1 + c2 * encoded) / (1.0 + c3 * encoded)), m2);
+        }
         if (abs(gamma - 1.0) > 0.005)
             c = pow(max(c, 1e-6), 1.0 / max(gamma, 0.25));
         if (abs(contrast - 1.0) > 0.005)
@@ -650,8 +689,16 @@ inline constexpr char kDownsampleShader[] = R"(
         float3 maxLin = -1e6;
 
         [unroll] for (int dy = -3; dy <= 4; ++dy) {
+            // At ratios up to 1.5 the outer taps are outside the Lanczos2
+            // support for every subpixel phase. The ratio is uniform per draw.
+            if (dy == -3 || dy == 4) {
+                [branch] if (sourcePixelsPerOutputPixel.y <= 1.5) continue;
+            }
             float wy = lanczos2((float(center.y + dy) - srcPos.y) * invScale.y);
             [unroll] for (int dx = -3; dx <= 4; ++dx) {
+                if (dx == -3 || dx == 4) {
+                    [branch] if (sourcePixelsPerOutputPixel.x <= 1.5) continue;
+                }
                 float wx = lanczos2((float(center.x + dx) - srcPos.x) * invScale.x);
                 float w = wx * wy;
                 int2 tc = clamp(center + int2(dx, dy), int2(0, 0), maxCoord);
