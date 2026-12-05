@@ -95,6 +95,10 @@ class QmlBackend : public QObject
     Q_PROPERTY(bool controllerMappingInProgress READ controllerMappingInProgress NOTIFY controllerMappingInProgressChanged)
     Q_PROPERTY(bool controllerMappingAltered READ controllerMappingAltered NOTIFY controllerMappingAlteredChanged)
     Q_PROPERTY(bool enableAnalogStickMapping READ enableAnalogStickMapping WRITE setEnableAnalogStickMapping NOTIFY enableAnalogStickMappingChanged)
+#ifdef PS5LINK_BUILD
+    Q_PROPERTY(bool rerollingRoute READ isRerollingRoute NOTIFY routeRerollChanged)
+    Q_PROPERTY(QString routeRerollMessage READ routeRerollMessage NOTIFY routeRerollChanged)
+#endif
 
 public:
 
@@ -190,6 +194,9 @@ public:
     void activateDx12Output();
     bool toggleDx12Menu();
     bool psnScanInProgress() const { return updating_psn_hosts; }
+    bool isRerollingRoute() const { return route_reroll_pending; }
+    QString routeRerollMessage() const { return route_reroll_message; }
+    Q_INVOKABLE void rerouteSession();
 #endif
     bool zeroCopy()        { return !disable_zero_copy; };
     void disableZeroCopy() { disable_zero_copy = true; };
@@ -264,6 +271,9 @@ signals:
     void registDialogRequested(const QString &host, bool ps5, const QString &duid);
     void psnLoginAccountIdDone(const QString &accountId);
     void psnLoginAccountIdError(const QString &error);
+#ifdef PS5LINK_BUILD
+    void routeRerollChanged();
+#endif
 
 private:
     struct DisplayServer {
@@ -316,6 +326,12 @@ private:
     QAtomicInteger<int> dx12_output_active{0};
     QAtomicInteger<int> dx12_frame_gap{0};
     QAtomicInteger<quint64> decoded_frames{0};
+    bool route_reroll_pending = false;
+    int route_reroll_attempts = 0;
+    QString route_reroll_message;
+    StreamSessionConnectInfo route_reroll_info = {};
+    void beginRouteReroll(uint16_t bad_port, double loss_pct, bool automatic);
+    void clearRouteRerollState(bool keep_attempts = false);
 #endif
     DiscoveryManager discovery_manager;
     QList<QString> waking_sleeping_nicknames;

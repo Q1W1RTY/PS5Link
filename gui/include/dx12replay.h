@@ -45,6 +45,7 @@ signals:
     void statsVisibilityChanged(bool visible);
     void vsrQualityChanged(int quality);
     void disconnectRequested(bool sleep, bool exitApp);
+    void rerouteRequested();
     void allSettingsRequested();
     void videoQueued();
     void firstFramePresented();

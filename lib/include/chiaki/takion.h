@@ -120,6 +120,8 @@ typedef struct chiaki_takion_connect_info_t
 	uint8_t protocol_version;
 	bool close_socket; // close socket when finishing takion
 	bool bypass_video_reorder_queue; // deliver video packets directly to VideoReceiver (avoids double reorder & 16ms FEC stall)
+	uint16_t preferred_local_port;
+	uint16_t avoid_local_port;
 } ChiakiTakionConnectInfo;
 
 
@@ -127,6 +129,7 @@ typedef struct chiaki_takion_t
 {
 	ChiakiLog *log;
 	uint8_t version;
+	uint16_t local_port;
 
 	// Whether or not audio or video is disabled from further processing beyond basic ack
 	ChiakiDisableAudioVideo disable_audio_video;

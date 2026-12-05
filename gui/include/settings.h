@@ -354,6 +354,15 @@ class Settings : public QObject
             return ms == 8 || ms == 16 ? ms : 0;
         }
         void SetVideoReorderWindowMs(int ms) { settings.setValue("settings/video_reorder_window_ms", ms); }
+        uint16_t GetPreferredRemoteDataPort() const
+        {
+            const int port = settings.value("settings/preferred_remote_data_port", 0).toInt();
+            return (port >= 1024 && port <= 65535) ? static_cast<uint16_t>(port) : 0;
+        }
+        void SetPreferredRemoteDataPort(uint16_t port)
+        {
+            settings.setValue("settings/preferred_remote_data_port", port >= 1024 ? static_cast<int>(port) : 0);
+        }
         bool GetMutePcAudioWithDualSenseHeadphones() const { return settings.value("settings/mute_pc_audio_with_dualsense_headphones", true).toBool(); }
         void SetMutePcAudioWithDualSenseHeadphones(bool enabled) { settings.setValue("settings/mute_pc_audio_with_dualsense_headphones", enabled); }
         static int RunLauncherSettingsCommand(const QString &profile, bool write);

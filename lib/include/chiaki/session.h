@@ -92,6 +92,8 @@ typedef struct chiaki_connect_info_t
 	bool always_request_idr_on_loss;
 	bool bypass_video_packet_reorder;
 	uint8_t video_reorder_window_ms;
+	uint16_t preferred_local_port;
+	uint16_t avoid_local_port;
 } ChiakiConnectInfo;
 
 
@@ -233,6 +235,8 @@ typedef struct chiaki_session_t
 	bool always_request_idr_on_loss;
 	bool bypass_video_packet_reorder;
 	uint8_t video_reorder_window_ms;
+	uint16_t preferred_local_port;
+	uint16_t avoid_local_port;
 	} connect_info;
 
 	ChiakiTarget target;
@@ -341,6 +345,8 @@ static inline void chiaki_session_ctrl_set_display_sink(ChiakiSession *session, 
 {
 	session->display_sink = *sink;
 }
+
+CHIAKI_EXPORT uint16_t chiaki_session_get_stream_local_port(ChiakiSession *session);
 
 #ifdef __cplusplus
 }

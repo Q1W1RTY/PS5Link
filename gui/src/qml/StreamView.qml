@@ -946,6 +946,10 @@ Item {
 
         function onSessionChanged() {
             if (!Chiaki.session) {
+                if (Chiaki.rerollingRoute) {
+                    sessionLoading = true;
+                    return;
+                }
                 if (errorTitleLabel.text)
                     closeTimer.start();
                 else

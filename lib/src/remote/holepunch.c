@@ -326,6 +326,8 @@ typedef struct session_t
     uint8_t local_mac_addr[6];
     uint16_t local_port_ctrl;
     uint16_t local_port_data;
+    uint16_t preferred_data_port;
+    uint16_t avoid_data_port;
     int32_t stun_allocation_increment;
     bool stun_random_allocation;
     bool force_port_guessing;
@@ -785,6 +787,8 @@ CHIAKI_EXPORT Session* chiaki_holepunch_session_init(
     session->local_req_id = 1;
     session->local_port_ctrl = 0;
     session->local_port_data = 0;
+    session->preferred_data_port = 0;
+    session->avoid_data_port = 0;
     session->stun_random_allocation = false;
     session->stun_allocation_increment = -1;
     session->force_port_guessing = false;
@@ -1838,6 +1842,20 @@ CHIAKI_EXPORT void chiaki_holepunch_session_set_port_guessing_socks(Session* ses
         session->port_guessing_socks = count;
 }
 
+CHIAKI_EXPORT void chiaki_holepunch_session_set_preferred_data_port(
+    Session *session, uint16_t preferred_port, uint16_t avoid_port)
+{
+    if(!session)
+        return;
+    session->preferred_data_port = preferred_port >= 1024 ? preferred_port : 0;
+    session->avoid_data_port = avoid_port;
+}
+
+CHIAKI_EXPORT uint16_t chiaki_holepunch_session_get_local_data_port(Session *session)
+{
+    return session ? session->local_port_data : 0;
+}
+
 CHIAKI_EXPORT void chiaki_holepunch_session_fini(Session* session)
 {
     chiaki_mutex_lock(&session->state_mutex);
@@ -2673,25 +2691,63 @@ CHIAKI_EXPORT ChiakiErrorCode holepunch_session_create_offer(Session *session)
         free(session->local_candidates);
         session->local_candidates = NULL;
     }
-    // Create socket with available local port for connection
-    session->ipv4_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
-    {
-        CHIAKI_LOGE(session->log, "holepunch_session_create_offer: Creating ipv4 socket failed");
-        return CHIAKI_ERR_UNKNOWN;
-    }
+    // Create socket with available local port for connection.
+    // For the data offer, try reusing a previously healthy local UDP port first so ECMP/LAG
+    // hashing on ISP transit links stays pinned to a clean path; fall back to an ephemeral port
+    // if busy, and avoid immediately re-picking a port that just showed packet loss.
+    const bool is_data_offer = session->local_port_ctrl != 0;
     struct sockaddr_in client_addr;
-    memset(&client_addr, 0, sizeof(client_addr));
-    client_addr.sin_family = AF_INET;
-    client_addr.sin_addr.s_addr = INADDR_ANY;
-    client_addr.sin_port = 0;
     socklen_t client_addr_len = sizeof(client_addr);
     const int enable = 1;
     ChiakiErrorCode err = CHIAKI_ERR_SUCCESS;
+    bool bound = false;
+
+    if(is_data_offer && session->preferred_data_port >= 1024
+        && session->preferred_data_port != session->avoid_data_port)
+    {
+        session->ipv4_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if(!CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
+        {
+            memset(&client_addr, 0, sizeof(client_addr));
+            client_addr.sin_family = AF_INET;
+            client_addr.sin_addr.s_addr = INADDR_ANY;
+            client_addr.sin_port = htons(session->preferred_data_port);
+            client_addr_len = sizeof(client_addr);
+            if(bind(session->ipv4_sock, (struct sockaddr*)&client_addr, client_addr_len) == 0)
+            {
+                bound = true;
+                CHIAKI_LOGI(session->log, "holepunch_session_create_offer: Reusing preferred local data UDP port %u",
+                    (unsigned)session->preferred_data_port);
+            }
+            else
+            {
+                CHIAKI_LOGW(session->log, "holepunch_session_create_offer: Preferred local data UDP port %u unavailable, falling back to ephemeral port",
+                    (unsigned)session->preferred_data_port);
+                CHIAKI_SOCKET_CLOSE(session->ipv4_sock);
+                session->ipv4_sock = CHIAKI_INVALID_SOCKET;
+            }
+        }
+    }
+
+    for(int attempt = 0; !bound && attempt < 4; attempt++)
+    {
+        session->ipv4_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
+        {
+            CHIAKI_LOGE(session->log, "holepunch_session_create_offer: Creating ipv4 socket failed");
+            return CHIAKI_ERR_UNKNOWN;
+        }
+        memset(&client_addr, 0, sizeof(client_addr));
+        client_addr.sin_family = AF_INET;
+        client_addr.sin_addr.s_addr = INADDR_ANY;
+        client_addr.sin_port = 0;
+        client_addr_len = sizeof(client_addr);
 #if defined(SO_REUSEPORT)
         if (setsockopt(session->ipv4_sock, SOL_SOCKET, SO_REUSEPORT, (const void *)&enable, sizeof(int)) < 0)
         {
             CHIAKI_LOGE(session->log, "holepunch_session_create_offer: setsockopt(SO_REUSEPORT) for ipv4 socket failed with error " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+            CHIAKI_SOCKET_CLOSE(session->ipv4_sock);
+            session->ipv4_sock = CHIAKI_INVALID_SOCKET;
             return CHIAKI_ERR_UNKNOWN;
         }
 #else
@@ -2702,17 +2758,41 @@ CHIAKI_EXPORT ChiakiErrorCode holepunch_session_create_offer(Session *session)
             goto cleanup_socket;
         }
 #endif
-    if (bind(session->ipv4_sock, (struct sockaddr*)&client_addr, client_addr_len) < 0)
-    {
-        CHIAKI_LOGE(session->log, "holepunch_session_create_offer: Binding ipv4 socket failed with error " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
-        if(!CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
+        if (bind(session->ipv4_sock, (struct sockaddr*)&client_addr, client_addr_len) < 0)
         {
+            CHIAKI_LOGE(session->log, "holepunch_session_create_offer: Binding ipv4 socket failed with error " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+            if(!CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
+            {
+                CHIAKI_SOCKET_CLOSE(session->ipv4_sock);
+                session->ipv4_sock = CHIAKI_INVALID_SOCKET;
+            }
+            err = CHIAKI_ERR_UNKNOWN;
+            goto cleanup_socket;
+        }
+        client_addr_len = sizeof(client_addr);
+        if(getsockname(session->ipv4_sock, (struct sockaddr*)&client_addr, &client_addr_len) < 0)
+        {
+            CHIAKI_LOGE(session->log, "holepunch_session_create_offer: Getting ipv4 socket name failed with error " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+            if(!CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
+            {
+                CHIAKI_SOCKET_CLOSE(session->ipv4_sock);
+                session->ipv4_sock = CHIAKI_INVALID_SOCKET;
+            }
+            err = CHIAKI_ERR_UNKNOWN;
+            goto cleanup_socket;
+        }
+        const uint16_t candidate_port = ntohs(client_addr.sin_port);
+        if(is_data_offer && session->avoid_data_port != 0 && candidate_port == session->avoid_data_port && attempt + 1 < 4)
+        {
+            CHIAKI_LOGI(session->log, "holepunch_session_create_offer: Ephemeral port %u matched avoided port, re-rolling",
+                (unsigned)candidate_port);
             CHIAKI_SOCKET_CLOSE(session->ipv4_sock);
             session->ipv4_sock = CHIAKI_INVALID_SOCKET;
+            continue;
         }
-        err = CHIAKI_ERR_UNKNOWN;
-        goto cleanup_socket;
+        bound = true;
     }
+    client_addr_len = sizeof(client_addr);
     if(getsockname(session->ipv4_sock, (struct sockaddr*)&client_addr, &client_addr_len) < 0)
     {
         CHIAKI_LOGE(session->log, "holepunch_session_create_offer: Getting ipv4 socket name failed with error " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);

@@ -1,6 +1,7 @@
 #include <ps5link.h>
 #ifdef PS5LINK_BUILD
 #include <dx12replay.h>
+#include <ps5linklocale.h>
 #ifdef _WIN32
 #include <ds5bt.h>
 #endif
@@ -576,7 +577,8 @@ void QmlBackend::teardownSession()
         dx12_output_active.storeRelaxed(0);
         dx12_output.reset();
         if(window && !window->isVisible() && !qApp->property("ps5linkPsnTestSeconds").toInt()
-            && !qApp->property("ps5linkExiting").toBool() && !window->shouldExitOnStreamExit())
+            && !qApp->property("ps5linkExiting").toBool()
+            && (!window->shouldExitOnStreamExit() || route_reroll_pending))
         {
             window->show();
             window->raise();
@@ -973,7 +975,11 @@ bool QmlBackend::autoConnect() const
 
 void QmlBackend::psnCancel(bool stop_thread)
 {
-    session->CancelPsnConnection(stop_thread);
+#ifdef PS5LINK_BUILD
+    clearRouteRerollState();
+#endif
+    if(session)
+        session->CancelPsnConnection(stop_thread);
 }
 
 void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
@@ -985,6 +991,9 @@ void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
             psnSessionStart();
             break;
         case CHIAKI_ERR_HOST_DOWN:
+#ifdef PS5LINK_BUILD
+            clearRouteRerollState();
+#endif
             setConnectState(PsnConnectState::ConnectFailedStart);
             teardownSession();
 #ifdef PS5LINK_BUILD
@@ -994,6 +1003,9 @@ void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
 #endif
             break;
         case CHIAKI_ERR_HOST_UNREACH:
+#ifdef PS5LINK_BUILD
+            clearRouteRerollState();
+#endif
             setConnectState(PsnConnectState::ConnectFailedConsoleUnreachable);
             teardownSession();
 #ifdef PS5LINK_BUILD
@@ -1003,6 +1015,9 @@ void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
 #endif
             break;
         default:
+#ifdef PS5LINK_BUILD
+            clearRouteRerollState();
+#endif
             setConnectState(PsnConnectState::ConnectFailed);
             teardownSession();
 #ifdef PS5LINK_BUILD
@@ -1286,6 +1301,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 output->applyWindowMode(settings_qml->dx12WindowMode());
         });
         connect(dx12_output.get(), &Dx12ReplayWindow::allSettingsRequested, window, &QmlMainWindow::showFullStreamSettings, Qt::QueuedConnection);
+        connect(dx12_output.get(), &Dx12ReplayWindow::rerouteRequested, this, &QmlBackend::rerouteSession, Qt::QueuedConnection);
         connect(dx12_output.get(), &Dx12ReplayWindow::disconnectRequested, this, [this](bool sleep, bool exitApp) {
             if(exitApp)
             {
@@ -1388,11 +1404,37 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     });
 
     StreamSession *session_for_connections = session;
+#ifdef PS5LINK_BUILD
+    connect(session, &StreamSession::RouteHealthConfirmed, this, [this, session_for_connections](uint16_t local_port, bool should_save) {
+        if(session != session_for_connections)
+            return;
+        if(should_save && local_port >= 1024 && settings)
+            settings->SetPreferredRemoteDataPort(local_port);
+        clearRouteRerollState();
+    });
+    connect(session, &StreamSession::RouteDegraded, this, [this, session_for_connections](uint16_t local_port, double packet_loss, quint64 /*fec_recovered*/) {
+        if(session != session_for_connections || route_reroll_pending)
+            return;
+        const int max_rerolls = static_cast<int>(RouteHealthPolicy().max_auto_rerolls);
+        if(route_reroll_attempts >= max_rerolls)
+        {
+            qCWarning(chiakiGui) << "Route packet loss persists after" << route_reroll_attempts << "automatic UDP port rerolls; keeping current session.";
+            clearRouteRerollState(true);
+            return;
+        }
+        beginRouteReroll(local_port, packet_loss * 100.0, true);
+    });
+#endif
     connect(session, &StreamSession::SessionQuit, this, [this, session_for_connections](ChiakiQuitReason reason, const QString &reason_str) {
         if (session != session_for_connections)
             return;
 
-        if (chiaki_quit_reason_is_error(reason)) {
+#ifdef PS5LINK_BUILD
+        const bool reroll = route_reroll_pending;
+#else
+        const bool reroll = false;
+#endif
+        if (!reroll && chiaki_quit_reason_is_error(reason)) {
             QString m = tr("Chiaki Session has quit") + ":\n" + chiaki_quit_reason_string(reason);
             if (!reason_str.isEmpty())
                 m += "\n" + tr("Reason") + ": \"" + reason_str + "\"";
@@ -1414,6 +1456,27 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 
         sleep_inhibit->release();
 #ifdef PS5LINK_BUILD
+        if(reroll)
+        {
+            QTimer::singleShot(250, this, [this]() {
+                if(!route_reroll_pending || session)
+                    return;
+                StreamSessionConnectInfo next_info = route_reroll_info;
+                next_info.RefreshLogFilename();
+                next_info.hw_device_ctx = nullptr;
+                if(settings)
+                {
+                    next_info.hw_decoder = settings->GetHardwareDecoder();
+                    const QString fresh_token = settings->GetPsnAuthToken();
+                    if(!fresh_token.isEmpty())
+                        next_info.psn_token = fresh_token;
+                }
+                createSession(next_info);
+                route_reroll_pending = false;
+                emit routeRerollChanged();
+            });
+            return;
+        }
         setDiscoveryEnabled(settings->GetDiscoveryEnabled());
 #else
         setDiscoveryEnabled(true);
@@ -1974,6 +2037,9 @@ bool QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
 
 void QmlBackend::stopSession(bool sleep)
 {
+#ifdef PS5LINK_BUILD
+    clearRouteRerollState();
+#endif
     if (!session)
         return;
 
@@ -1992,6 +2058,68 @@ void QmlBackend::stopSession(bool sleep)
 
     session->Stop();
 }
+
+#ifdef PS5LINK_BUILD
+void QmlBackend::clearRouteRerollState(bool keep_attempts)
+{
+    const bool changed = route_reroll_pending || !route_reroll_message.isEmpty();
+    route_reroll_pending = false;
+    if(!keep_attempts)
+        route_reroll_attempts = 0;
+    route_reroll_message.clear();
+    if(changed)
+        emit routeRerollChanged();
+}
+
+void QmlBackend::beginRouteReroll(uint16_t bad_port, double loss_pct, bool automatic)
+{
+    if(!session || route_reroll_pending)
+        return;
+
+    if(settings)
+        settings->SetPreferredRemoteDataPort(0);
+
+    if(automatic)
+        route_reroll_attempts++;
+    else
+        route_reroll_attempts = 0;
+
+    route_reroll_info = session_info;
+    route_reroll_info.preferred_local_port = 0;
+    route_reroll_info.avoid_local_port = bad_port;
+    route_reroll_info.hw_device_ctx = nullptr;
+    route_reroll_pending = true;
+
+    const int max_rerolls = static_cast<int>(RouteHealthPolicy().max_auto_rerolls);
+    const bool ru = ps5LinkUsesRussian();
+    if(automatic)
+    {
+        route_reroll_message = ru
+            ? QStringLiteral("На маршруте потери (%1%), меняю UDP-порт (%2/%3)…")
+                .arg(loss_pct, 0, 'f', 1).arg(route_reroll_attempts).arg(max_rerolls)
+            : QStringLiteral("Packet loss detected on route (%1%), switching UDP port (%2/%3)...")
+                .arg(loss_pct, 0, 'f', 1).arg(route_reroll_attempts).arg(max_rerolls);
+    }
+    else
+    {
+        route_reroll_message = ru
+            ? QStringLiteral("Меняю UDP-порт маршрута и переподключаюсь…")
+            : QStringLiteral("Switching UDP route port and reconnecting...");
+    }
+    emit routeRerollChanged();
+
+    qCInfo(chiakiGui) << "Rerolling stream UDP route; avoiding port" << bad_port
+                      << "automatic=" << automatic << "attempt=" << route_reroll_attempts;
+    session->Stop();
+}
+
+void QmlBackend::rerouteSession()
+{
+    if(!session || route_reroll_pending || !session->IsRemoteSession())
+        return;
+    beginRouteReroll(session->GetStreamLocalPort(), session->GetAveragePacketLoss() * 100.0, false);
+}
+#endif
 
 void QmlBackend::sessionGoHome()
 {

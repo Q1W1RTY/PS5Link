@@ -57,7 +57,7 @@ constexpr auto rgbFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr auto highPrecisionFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr auto swapchainFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
 enum OverlayAction {
-    CloseMenu, OpenFullSettings, Disconnect, SleepConsole, ExitApp, SleepAndExit, Hud, Upscale, Generation,
+    CloseMenu, OpenFullSettings, Disconnect, SleepConsole, ExitApp, SleepAndExit, Reroute, Hud, Upscale, Generation,
     Volume, Microphone, PresentMode, AspectMode, AmbientStyle, UpscaleTarget, Sharpness,
     ErrorConcealment, DisableKeyboard, WindowMode, ResetGyro,
     Dither, Deband, HdrPassthrough, HdrPaperWhite, ColorContrast, ColorSaturation, ColorGamma
@@ -325,6 +325,7 @@ struct Dx12ReplayWindow::Pipeline
     bool swapchainOccluded = false;
     std::atomic<int> presentMode{1};
     std::atomic<bool> showMenu{false}, showHud{false};
+    std::atomic<bool> remoteSession{false};
     std::atomic<int> overlayVolume{128};
     std::atomic<bool> overlayMic{false};
     std::atomic<int> sharpnessSetting{-1}; // -1 = Auto (20% for DLSS SR, 0% otherwise), 0..100 = manual
@@ -2827,6 +2828,11 @@ struct Dx12ReplayWindow::Pipeline
                     const bool tbl = beginColumns("SessionCols");
                     if(ImGui::Button(ui("Disconnect", "Отключиться"), ImVec2(-1, 30.0f)))
                         overlayAction(Disconnect, 0);
+                    if(remoteSession.load())
+                    {
+                        if(ImGui::Button(ui("Switch route (UDP port)", "Сменить маршрут (UDP-порт)"), ImVec2(-1, 30.0f)))
+                            overlayAction(Reroute, 0);
+                    }
                     if(ImGui::Button(ui("Put PS5 into rest mode", "Перевести PS5 в режим покоя"), ImVec2(-1, 30.0f)))
                         overlayAction(SleepConsole, 0);
 
@@ -3791,6 +3797,7 @@ Dx12ReplayWindow::Dx12ReplayWindow()
             case SleepConsole:
             case ExitApp:
             case SleepAndExit:
+            case Reroute:
                 if(pipeline->showMenu.load())
                     openSettings();
                 if(action == OpenFullSettings)
@@ -3803,6 +3810,8 @@ Dx12ReplayWindow::Dx12ReplayWindow()
                     emit disconnectRequested(false, true);
                 else if(action == SleepAndExit)
                     emit disconnectRequested(true, true);
+                else if(action == Reroute)
+                    emit rerouteRequested();
                 break;
             case Hud:
                 pipeline->showHud.store(value != 0);
@@ -3946,6 +3955,7 @@ void Dx12ReplayWindow::bindSession(StreamSession *stream, QmlSettings *profile, 
 {
     session = stream;
     settings = profile;
+    pipeline->remoteSession.store(stream && stream->IsRemoteSession());
     if(!QCoreApplication::instance()->property("ps5linkFrameGeneration").isValid()
         && !QCoreApplication::instance()->property("ps5linkPsnTestSeconds").toInt())
         setFrameGeneration(profile->dx12FrameGeneration());

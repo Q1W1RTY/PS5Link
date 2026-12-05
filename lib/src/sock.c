@@ -965,8 +965,22 @@ CHIAKI_EXPORT void chiaki_socket_log_route(chiaki_socket_t sock, const char *pur
 	if(source_interface && ConvertInterfaceIndexToLuid(source_interface, &luid) == NO_ERROR
 		&& ConvertInterfaceLuidToAlias(&luid, alias, sizeof(alias) / sizeof(alias[0])) == NO_ERROR)
 		WideCharToMultiByte(CP_UTF8, 0, alias, -1, name, sizeof(name), NULL, NULL);
-	CHIAKI_LOGI(log, "Route %s: IPv%d, source interface #%lu (%s), pinned interface #%lu (0 = system)",
+	const uint16_t local_port = local.si_family == AF_INET
+		? ntohs(local.Ipv4.sin_port)
+		: ntohs(local.Ipv6.sin6_port);
+	SOCKADDR_INET peer = {0};
+	int peer_len = sizeof(peer);
+	uint16_t peer_port = 0;
+	if(getpeername(sock, (struct sockaddr *)&peer, &peer_len) == 0)
+	{
+		if(peer.si_family == AF_INET)
+			peer_port = ntohs(peer.Ipv4.sin_port);
+		else if(peer.si_family == AF_INET6)
+			peer_port = ntohs(peer.Ipv6.sin6_port);
+	}
+	CHIAKI_LOGI(log, "Route %s: IPv%d, local port %u -> remote port %u, source interface #%lu (%s), pinned interface #%lu (0 = system)",
 		purpose, local.si_family == AF_INET ? 4 : 6,
+		(unsigned)local_port, (unsigned)peer_port,
 		(unsigned long)source_interface, name, (unsigned long)pinned);
 #else
 	(void)sock;

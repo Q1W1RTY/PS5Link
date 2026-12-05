@@ -31,6 +31,9 @@
 #include "sessionlog.h"
 #include "controllermanager.h"
 #include "settings.h"
+#ifdef PS5LINK_BUILD
+#include "routehealth.h"
+#endif
 
 #include <QObject>
 #include <QImage>
@@ -118,6 +121,9 @@ class SdeckHapticsWorker;
 		QString duid;
 		QString psn_token;
 		QString psn_account_id;
+		uint16_t preferred_local_port = 0;
+		uint16_t avoid_local_port = 0;
+		bool is_remote_connection = false;
 		uint16_t dpad_touch_increment;
 		uint dpad_touch_shortcut1;
 		uint dpad_touch_shortcut2;
@@ -125,6 +131,7 @@ class SdeckHapticsWorker;
 		uint dpad_touch_shortcut4;
 
 	StreamSessionConnectInfo() {}
+	void RefreshLogFilename();
 	StreamSessionConnectInfo(
 			Settings *settings,
 			ChiakiTarget target,
@@ -195,6 +202,9 @@ class StreamSession : public QObject
         QAtomicInteger<bool> enable_gyro_reset{true};
         QAtomicInteger<int> lightbar_mode{1}; // 0=Off, 1=Controller, 2=Overlay, 3=Both
         QAtomicInteger<quint32> lightbar_rgb{0x000040ffu};
+        bool is_remote_connection = false;
+        bool route_health_monitoring_enabled = false;
+        StartupRouteHealthMonitor route_health_monitor;
 #endif
 		double packet_loss_max = 0;
 		QList<double> packet_loss_history;
@@ -377,6 +387,8 @@ class StreamSession : public QObject
         int GetLightbarMode() const { return lightbar_mode.loadRelaxed(); }
         void SyncLiveSettings(bool rumble, bool adaptiveTriggers, bool gyroReset, int lightbarMode);
         void ResetGyro();
+        uint16_t GetStreamLocalPort() const;
+        bool IsRemoteSession() const { return is_remote_connection; }
 #endif
 		QString GetRecoveryStats() const { return recovery_stats; }
 		bool HoldCorruptFrames() const { return session.connect_info.enable_idr_on_fec_failure; }
@@ -432,6 +444,10 @@ class StreamSession : public QObject
 		void MutedChanged();
 		void CantDisplayChanged(bool cant_display);
 		void FecFailure();
+#ifdef PS5LINK_BUILD
+		void RouteHealthConfirmed(uint16_t local_port, bool should_save);
+		void RouteDegraded(uint16_t local_port, double packet_loss, quint64 fec_recovered);
+#endif
 
 	private slots:
 		void UpdateGamepads();

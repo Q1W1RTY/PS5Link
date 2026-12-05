@@ -5666,7 +5666,15 @@ renderer_backend_ready:
         {
             had_active_session = true;
             if(exit_on_stream_exit)
-                connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+            {
+                connect(session, &StreamSession::SessionQuit, this, [this]() {
+#ifdef PS5LINK_BUILD
+                    if(backend && backend->isRerollingRoute())
+                        return;
+#endif
+                    QMetaObject::invokeMethod(qGuiApp, &QGuiApplication::quit, Qt::QueuedConnection);
+                });
+            }
         }
         if(!session)
         {
@@ -5675,7 +5683,13 @@ renderer_backend_ready:
             prev_telemetry_ms = 0;
             live_fps = 0.0;
 #endif
-            if(had_active_session && exit_on_stream_exit)
+            const bool rerolling =
+#ifdef PS5LINK_BUILD
+                backend && backend->isRerollingRoute();
+#else
+                false;
+#endif
+            if(had_active_session && exit_on_stream_exit && !rerolling)
             {
                 QMetaObject::invokeMethod(qGuiApp, &QGuiApplication::quit, Qt::QueuedConnection);
                 return;

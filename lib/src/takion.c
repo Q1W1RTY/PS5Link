@@ -380,6 +380,20 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 			goto error_pipe;
 		}
 		chiaki_socket_bypass_tun(takion->sock, info->sa, takion->log);
+		if(info->sa->sa_family == AF_INET && info->preferred_local_port >= 1024
+			&& info->preferred_local_port != info->avoid_local_port)
+		{
+			struct sockaddr_in local_addr;
+			memset(&local_addr, 0, sizeof(local_addr));
+			local_addr.sin_family = AF_INET;
+			local_addr.sin_addr.s_addr = INADDR_ANY;
+			local_addr.sin_port = htons(info->preferred_local_port);
+			if(bind(takion->sock, (struct sockaddr *)&local_addr, sizeof(local_addr)) == 0)
+				CHIAKI_LOGI(takion->log, "Takion reusing preferred local UDP port %u", (unsigned)info->preferred_local_port);
+			else
+				CHIAKI_LOGW(takion->log, "Takion preferred local UDP port %u unavailable, using ephemeral port",
+					(unsigned)info->preferred_local_port);
+		}
 		int r = 0;
 		ret = takion_configure_socket_buffers(takion);
 		if(ret != CHIAKI_ERR_SUCCESS)
@@ -463,6 +477,19 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 		}
 	}
 
+	takion->local_port = 0;
+	{
+		struct sockaddr_storage local_sa;
+		memset(&local_sa, 0, sizeof(local_sa));
+		socklen_t local_sa_len = sizeof(local_sa);
+		if(getsockname(takion->sock, (struct sockaddr *)&local_sa, &local_sa_len) == 0)
+		{
+			if(local_sa.ss_family == AF_INET)
+				takion->local_port = ntohs(((struct sockaddr_in *)&local_sa)->sin_port);
+			else if(local_sa.ss_family == AF_INET6)
+				takion->local_port = ntohs(((struct sockaddr_in6 *)&local_sa)->sin6_port);
+		}
+	}
 	chiaki_socket_log_route(takion->sock, info->protocol_version == 7 ? "MTU probe UDP" : "stream UDP", takion->log);
 	takion->qos_flow_id = chiaki_socket_apply_qos(takion->sock, takion->log);
 	err = chiaki_thread_create(&takion->thread, takion_thread_func, takion);

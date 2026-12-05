@@ -27,7 +27,7 @@ if (-not (Test-Path $bash)) {
     throw "MSYS2 bash not found at $bash"
 }
 
-$targets = if ($SkipTests) { "chiaki" } else { "chiaki chiaki-unit ps5link-receiver-test ps5link-controller-idle-test" }
+$targets = if ($SkipTests) { "chiaki" } else { "chiaki chiaki-unit ps5link-receiver-test ps5link-controller-idle-test ps5link-route-health-test" }
 try {
     & $bash -lc "cd `"`$(cygpath -u `"`$PS5LINK_BUILD_ROOT`")`" && cmake --build build-offline/client --target $targets"
     if ($LASTEXITCODE -ne 0) { throw "Client build failed ($LASTEXITCODE)" }

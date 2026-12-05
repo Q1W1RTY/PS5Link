@@ -294,10 +294,19 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
 	log_file = CreateLogFilename();
 	// local connection
 	if(duid.isEmpty() && isLocalAddress(host))
+	{
 		video_profile = chiaki_target_is_ps5(target) ? settings->GetVideoProfileLocalPS5(): settings->GetVideoProfileLocalPS4();
+		this->is_remote_connection = false;
+	}
 	// remote connection
 	else
+	{
 		video_profile = chiaki_target_is_ps5(target) ? settings->GetVideoProfileRemotePS5(): settings->GetVideoProfileRemotePS4();
+		this->is_remote_connection = true;
+#ifdef PS5LINK_BUILD
+		this->preferred_local_port = settings->GetPreferredRemoteDataPort();
+#endif
+	}
 	this->target = target;
 	this->nickname = std::move(nickname);
 	this->host = std::move(host);
@@ -354,6 +363,11 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
 	this->dpad_touch_shortcut4 = settings->GetDpadTouchShortcut4();
 	if(this->dpad_touch_shortcut4 > 0)
 		this->dpad_touch_shortcut4 = 1 << (this->dpad_touch_shortcut4 - 1);
+}
+
+void StreamSessionConnectInfo::RefreshLogFilename()
+{
+	log_file = CreateLogFilename();
 }
 
 static void AudioSettingsCb(uint32_t channels, uint32_t rate, void *user);
@@ -497,6 +511,14 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	chiaki_connect_info.packet_loss_max = connect_info.packet_loss_max;
 	chiaki_connect_info.auto_regist = connect_info.auto_regist;
 	chiaki_connect_info.audio_video_disabled = connect_info.audio_video_disabled;
+	chiaki_connect_info.preferred_local_port = connect_info.preferred_local_port;
+	chiaki_connect_info.avoid_local_port = connect_info.avoid_local_port;
+#ifdef PS5LINK_BUILD
+	is_remote_connection = connect_info.is_remote_connection || !connect_info.duid.isEmpty();
+	route_health_monitoring_enabled = is_remote_connection
+		&& QCoreApplication::instance()->property("ps5linkPsnTestSeconds").toInt() == 0;
+	route_health_monitor.reset();
+#endif
 
 	dpad_touch_shortcut1 = connect_info.dpad_touch_shortcut1;
 	dpad_touch_shortcut2 = connect_info.dpad_touch_shortcut2;
@@ -561,6 +583,8 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		err = InitiatePsnConnection(connect_info.psn_token);
 		if (err != CHIAKI_ERR_SUCCESS)
 			throw ChiakiException("Psn Connection Failed " + QString::fromLocal8Bit(chiaki_error_string(err)));
+		chiaki_holepunch_session_set_preferred_data_port(
+			holepunch_session, connect_info.preferred_local_port, connect_info.avoid_local_port);
 		chiaki_connect_info.holepunch_session = holepunch_session;
         QByteArray psn_account_id = QByteArray::fromBase64(connect_info.psn_account_id.toUtf8());
         if (psn_account_id.size() != CHIAKI_PSN_ACCOUNT_ID_SIZE) {
@@ -758,15 +782,51 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
                 recovery = tr("waiting %1 ms").arg(now - stats.loss_started_ms);
             else if(stats.has_recovered)
                 recovery = tr("%1 ms").arg(stats.last_recovery_ms);
-            const auto summary = tr("FEC %1 | reordered %2 | IDR %3 | held %4\nDecoder damaged %5 | recovery at decoder input %6\nRTT %7 ms | Requested startup bitrate %8 Mbps")
+            const uint16_t local_port = GetStreamLocalPort();
+            const QString port_suffix = local_port ? QStringLiteral(" | UDP :%1").arg(local_port) : QString();
+            const auto summary = tr("FEC %1 | reordered %2 | IDR %3 | held %4\nDecoder damaged %5 | recovery at decoder input %6\nRTT %7 ms | Requested startup bitrate %8 Mbps%9")
                 .arg(stats.fec_recovered_frames).arg(stats.reordered_frames).arg(stats.idr_requests)
                 .arg(stats.frames_held_for_keyframe).arg(decoder_corrupt_frames.loadRelaxed()).arg(recovery)
                 .arg(rtt_ms, 0, 'f', 1)
-                .arg(session.connect_info.video_profile.bitrate / 1000.0, 0, 'f', 1);
+                .arg(session.connect_info.video_profile.bitrate / 1000.0, 0, 'f', 1)
+                .arg(port_suffix);
             if(summary != recovery_stats)
             {
                 recovery_stats = summary;
                 emit RecoveryStatsChanged();
+            }
+            if(route_health_monitoring_enabled && route_health_monitor.verdict() == RouteHealthVerdict::Pending)
+            {
+                const RouteHealthSample sample{
+                    now,
+                    average_packet_loss,
+                    stats.fec_recovered_frames,
+                    stats.assembled_video_bytes
+                };
+                const RouteHealthVerdict verdict = route_health_monitor.evaluate(sample);
+                if(verdict == RouteHealthVerdict::Healthy)
+                {
+                    const uint16_t local_port = GetStreamLocalPort();
+                    if(route_health_monitor.shouldSavePort() && local_port >= 1024)
+                    {
+                        CHIAKI_LOGI(log.GetChiakiLog(),
+                            "PS5Link startup route check passed (loss %.2f%%, FEC %llu); keeping preferred UDP port %u",
+                            average_packet_loss * 100.0,
+                            (unsigned long long)route_health_monitor.fecDelta(),
+                            (unsigned)local_port);
+                    }
+                    emit RouteHealthConfirmed(local_port, route_health_monitor.shouldSavePort());
+                }
+                else if(verdict == RouteHealthVerdict::Degraded)
+                {
+                    const uint16_t local_port = GetStreamLocalPort();
+                    CHIAKI_LOGW(log.GetChiakiLog(),
+                        "PS5Link startup route check detected degraded UDP path on local port %u (loss %.1f%%, FEC %llu frames)",
+                        (unsigned)local_port,
+                        average_packet_loss * 100.0,
+                        (unsigned long long)route_health_monitor.fecDelta());
+                    emit RouteDegraded(local_port, average_packet_loss, route_health_monitor.fecDelta());
+                }
             }
 #endif
 		}
@@ -1157,6 +1217,11 @@ void StreamSession::ResetGyro()
 {
 	for(auto controller : controllers)
 		controller->resetMotionControls();
+}
+
+uint16_t StreamSession::GetStreamLocalPort() const
+{
+	return chiaki_session_get_stream_local_port(const_cast<ChiakiSession *>(&session));
 }
 #endif
 

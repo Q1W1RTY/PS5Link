@@ -232,6 +232,20 @@ CHIAKI_EXPORT void chiaki_holepunch_session_set_port_guessing_socks(
     ChiakiHolepunchSession session, int count);
 
 /**
+ * Hint a preferred local UDP port to reuse for the data socket (e.g. a previously clean ECMP route)
+ * and/or a port to avoid when rolling a fresh port after packet loss.
+ * Pass 0 for either parameter to leave it unset.
+ */
+CHIAKI_EXPORT void chiaki_holepunch_session_set_preferred_data_port(
+    ChiakiHolepunchSession session, uint16_t preferred_port, uint16_t avoid_port);
+
+/**
+ * Return the local UDP port bound for the data socket (0 if not bound yet).
+ */
+CHIAKI_EXPORT uint16_t chiaki_holepunch_session_get_local_data_port(
+    ChiakiHolepunchSession session);
+
+/**
  * Create a remote play session on the PSN server.
  *
  * This function must be called after `chiaki_holepunch_session_init`.

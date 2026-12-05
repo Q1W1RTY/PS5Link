@@ -267,6 +267,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_init(ChiakiSession *session, Chiaki
 	session->connect_info.always_request_idr_on_loss = connect_info->always_request_idr_on_loss;
 	session->connect_info.bypass_video_packet_reorder = connect_info->bypass_video_packet_reorder;
 	session->connect_info.video_reorder_window_ms = connect_info->video_reorder_window_ms;
+	session->connect_info.preferred_local_port = connect_info->preferred_local_port;
+	session->connect_info.avoid_local_port = connect_info->avoid_local_port;
 
 	return CHIAKI_ERR_SUCCESS;
 
@@ -385,6 +387,17 @@ void chiaki_session_send_event(ChiakiSession *session, ChiakiEvent *event)
 	if(!session->event_cb)
 		return;
 	session->event_cb(event, session->event_cb_user);
+}
+
+CHIAKI_EXPORT uint16_t chiaki_session_get_stream_local_port(ChiakiSession *session)
+{
+	if(!session)
+		return 0;
+	if(session->stream_connection.takion.local_port != 0)
+		return session->stream_connection.takion.local_port;
+	if(session->holepunch_session)
+		return chiaki_holepunch_session_get_local_data_port(session->holepunch_session);
+	return 0;
 }
 
 

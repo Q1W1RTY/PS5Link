@@ -53,6 +53,19 @@ Rectangle {
     }
 
     Label {
+        id: rerollLabel
+        anchors {
+            bottom: infoLabel.top
+            bottomMargin: 12
+            horizontalCenter: parent.horizontalCenter
+        }
+        color: "#FBBF24"
+        font.pixelSize: 16
+        text: Chiaki.routeRerollMessage ? Chiaki.routeRerollMessage : ""
+        visible: textVisible && text.length > 0
+    }
+
+    Label {
         id: infoLabel
         anchors.centerIn: parent
         opacity: textVisible ? 1.0: 0.0
@@ -222,6 +235,8 @@ Rectangle {
         function onSessionChanged() 
         {
             if (!Chiaki.session) {
+                if (Chiaki.rerollingRoute)
+                    return;
                 if (errorTitleLabel.text)
                     failTimer.start();
                 else if(!failTimer.running)
