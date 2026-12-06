@@ -573,6 +573,7 @@ void QmlBackend::teardownSession()
     if(dx12_output)
     {
         window->setExternalStatsTarget(nullptr);
+        dx12_output->disconnect(this);
         dx12_output->report();
         dx12_output_active.storeRelaxed(0);
         dx12_output.reset();
@@ -1247,7 +1248,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             session_info.hw_decoder = "d3d12va";
             session_info.hw_device_ctx = dx12_output->decoderDevice();
             connect(dx12_output.get(), &QWindow::visibleChanged, this, [this](bool visible) {
-                if(!visible)
+                if(!visible && !route_reroll_pending && session)
                     stopSession(false);
             });
         }
@@ -1458,7 +1459,12 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #ifdef PS5LINK_BUILD
         if(reroll)
         {
-            QTimer::singleShot(250, this, [this]() {
+            if(!route_reroll_info.duid.isEmpty())
+            {
+                setConnectState(PsnConnectState::InitiatingConnection);
+                emit showPsnView();
+            }
+            QTimer::singleShot(1500, this, [this]() {
                 if(!route_reroll_pending || session)
                     return;
                 StreamSessionConnectInfo next_info = route_reroll_info;
@@ -1550,6 +1556,9 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 
 bool QmlBackend::closeRequested()
 {
+#ifdef PS5LINK_BUILD
+    clearRouteRerollState();
+#endif
     if (!session)
         return true;
 
@@ -2037,11 +2046,11 @@ bool QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
 
 void QmlBackend::stopSession(bool sleep)
 {
+    if (!session)
+        return;
 #ifdef PS5LINK_BUILD
     clearRouteRerollState();
 #endif
-    if (!session)
-        return;
 
     if (!session_info.nickname.isEmpty())
     {

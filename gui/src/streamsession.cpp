@@ -820,12 +820,13 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
                 else if(verdict == RouteHealthVerdict::Degraded)
                 {
                     const uint16_t local_port = GetStreamLocalPort();
+                    const double reported_loss = std::max(average_packet_loss, route_health_monitor.peakLoss());
                     CHIAKI_LOGW(log.GetChiakiLog(),
                         "PS5Link startup route check detected degraded UDP path on local port %u (loss %.1f%%, FEC %llu frames)",
                         (unsigned)local_port,
-                        average_packet_loss * 100.0,
+                        reported_loss * 100.0,
                         (unsigned long long)route_health_monitor.fecDelta());
-                    emit RouteDegraded(local_port, average_packet_loss, route_health_monitor.fecDelta());
+                    emit RouteDegraded(local_port, reported_loss, route_health_monitor.fecDelta());
                 }
             }
 #endif
