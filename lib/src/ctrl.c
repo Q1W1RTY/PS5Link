@@ -1078,6 +1078,13 @@ static void ctrl_message_received_login(ChiakiCtrl *ctrl, uint8_t *payload, size
 		case CTRL_LOGIN_STATE_SUCCESS:
 			CHIAKI_LOGI(ctrl->session->log, "Ctrl received Login message: success");
 			ctrl->login_pin_requested = false;
+			if(ctrl->session->rudp && ctrl->session->connect_info.ps5)
+			{
+				chiaki_mutex_lock(&ctrl->session->state_mutex);
+				ctrl->session->ctrl_ps5_login_complete = true;
+				chiaki_mutex_unlock(&ctrl->session->state_mutex);
+				chiaki_cond_signal(&ctrl->session->state_cond);
+			}
 			break;
 		case CTRL_LOGIN_STATE_PIN_INCORRECT:
 			CHIAKI_LOGI(ctrl->session->log, "Ctrl received Login message: PIN incorrect");

@@ -5553,6 +5553,8 @@ renderer_backend_ready:
     if (!qml_engine->incubationController())
         qml_engine->setIncubationController(quick_window->incubationController());
     connect(qml_engine, &QQmlEngine::quit, this, &QWindow::close);
+    // Qt.exit(code) emits exit(int), not quit(). This is a plain QQmlEngine.
+    connect(qml_engine, &QQmlEngine::exit, qApp, &QCoreApplication::exit, Qt::QueuedConnection);
 
     exit_on_stream_exit = exit_app_on_stream_exit;
     had_active_session = false;

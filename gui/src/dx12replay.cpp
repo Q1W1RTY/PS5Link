@@ -60,7 +60,7 @@ enum OverlayAction {
     CloseMenu, OpenFullSettings, Disconnect, SleepConsole, ExitApp, SleepAndExit, Reroute, Hud, Upscale, Generation,
     Volume, Microphone, PresentMode, AspectMode, AmbientStyle, UpscaleTarget, Sharpness,
     ErrorConcealment, DisableKeyboard, WindowMode, ResetGyro,
-    Dither, Deband, HdrPassthrough, HdrPaperWhite, ColorContrast, ColorSaturation, ColorGamma
+    Dither, Deband, SdrCleanup, HdrPassthrough, HdrPaperWhite, ColorContrast, ColorSaturation, ColorGamma
 };
 
 struct RingSamples
@@ -127,7 +127,7 @@ struct Conversion
     float invChromaTexW, invChromaTexH;
     float lumaOffset, lumaScale, chromaOffset, chromaScale;
     float kr, kb;
-    float hdrMode, hdrPaperWhite, sourceGamut, padding;
+    float hdrMode, hdrPaperWhite, sourceGamut, cleanup;
 };
 
 Conversion colorConversion(const AVFrame &frame, const D3D12_RESOURCE_DESC &desc, int hdrPaperWhiteNits, bool hdrPassthrough)
@@ -270,6 +270,7 @@ struct Dx12ReplayWindow::Pipeline
     unsigned fsrFrames = 0;
     unsigned concealedFrames = 0;
     bool hdrToneMapped = false;
+    bool hdrBlockedByEffect = false;
     float smoothedRenderMs = 0.0f;
     float lastPresentCallMs = 0.0f;
     std::array<float, 120> frameTimeHistory{};
@@ -281,6 +282,7 @@ struct Dx12ReplayWindow::Pipeline
     std::atomic<int> windowMode{2}; // 0=Fullscreen, 1=Borderless, 2=Windowed
     std::atomic<int> touchpadWidth{100};
     std::atomic<bool> ditherEnabled{true};
+    std::atomic<int> sdrCleanup{40};
     std::atomic<bool> debandEnabled{false};
     std::atomic<bool> hdrPassthroughEnabled{true};
     std::atomic<int> hdrPaperWhite{203};
@@ -328,7 +330,7 @@ struct Dx12ReplayWindow::Pipeline
     std::atomic<bool> remoteSession{false};
     std::atomic<int> overlayVolume{128};
     std::atomic<bool> overlayMic{false};
-    std::atomic<int> sharpnessSetting{-1}; // -1 = Auto (20% for DLSS SR, 0% otherwise), 0..100 = manual
+    std::atomic<int> sharpnessSetting{-1}; // -1 = Auto, 0..100 = manual
     std::atomic<bool> splitScreen{false};
     std::atomic<float> splitPosition{0.5f};
     std::shared_ptr<const std::string> hudText;
@@ -1117,7 +1119,9 @@ struct Dx12ReplayWindow::Pipeline
         ID3D12DescriptorHeap *heap = views.Get();
         commands->SetDescriptorHeaps(1, &heap);
         commands->SetGraphicsRootDescriptorTable(0, views->GetGPUDescriptorHandleForHeapStart());
-        const auto conversion = colorConversion(frame, description, hdrPaperWhite.load(), hdrPassthroughActive);
+        auto conversion = colorConversion(frame, description, hdrPaperWhite.load(), hdrPassthroughActive);
+        if(conversion.hdrMode == 0 && target != splitBaseline.Get())
+            conversion.cleanup = sdrCleanup.load() / 100.0f;
         commands->SetGraphicsRoot32BitConstants(1, sizeof(conversion) / sizeof(float), &conversion, 0);
         commands->RSSetScissorRects(1, &scissor);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1390,7 +1394,7 @@ struct Dx12ReplayWindow::Pipeline
             colorContrast.load() / 100.0f, colorSaturation.load() / 100.0f,
             colorGamma.load() / 100.0f, float(frameSeed & 63u),
             debandEnabled.load() ? 1.0f : 0.0f, ditherStep,
-            hdrPassthroughActive ? 1.0f : 0.0f, 0.0f
+            hdrPassthroughActive ? 1.0f : 0.0f, (!hdrPassthroughActive && !hdrToneMapped) ? 1.0f : 0.0f
         };
         const D3D12_VIEWPORT viewport{0, 0, float(size.width()), float(size.height()), 0, 1};
         const D3D12_RECT scissor{0, 0, size.width(), size.height()};
@@ -1918,7 +1922,7 @@ struct Dx12ReplayWindow::Pipeline
     {
         const int setting = sharpnessSetting.load();
         if(setting < 0)
-            return usingFsr ? 0.25f : usingSr ? 0.20f : 0.0f;
+            return usingFsr ? 0.25f : usingSr ? 0.20f : (hdrPassthroughActive || hdrToneMapped || vsrQuality) ? 0.0f : 0.15f;
         return std::clamp(setting, 0, 100) / 100.0f;
     }
 
@@ -2695,7 +2699,6 @@ struct Dx12ReplayWindow::Pipeline
                     if(combo("##Frame generation", &generation, ui("Off\0Interpolation ×2\0DLSS FG ×2\0AMD FSR 3.1 FG ×2\0", "Выкл.\0Интерполяция ×2\0DLSS FG ×2\0AMD FSR 3.1 FG ×2\0")))
                         overlayAction(Generation, generation);
                     ImGui::EndDisabled();
-                    ImGui::BeginDisabled(!usingSr && !usingVsr && !usingFsr);
                     bool split = splitScreen.load();
                     if(toggle(ui("A/B comparison", "Сравнение A/B"), split))
                         splitScreen.store(split);
@@ -2706,7 +2709,6 @@ struct Dx12ReplayWindow::Pipeline
                         if(ImGui::SliderFloat("##A/B split position", &pos, 5.0f, 95.0f, "%.0f%%"))
                             splitPosition.store(pos / 100.0f);
                     }
-                    ImGui::EndDisabled();
                     if(srModel && srFailed)
                         ImGui::TextColored(tint(1.0f, 0.62f, 0.04f), ui("DLSS SR unavailable.", "DLSS SR недоступен."));
                     if(generationMode == 2 && dlssFailed)
@@ -2726,6 +2728,15 @@ struct Dx12ReplayWindow::Pipeline
                         ditherEnabled.store(dither);
                         overlayAction(Dither, dither ? 1 : 0);
                     }
+                    int cleanup = sdrCleanup.load();
+                    ImGui::BeginDisabled(hdrPassthroughActive || hdrToneMapped);
+                    drawLabel(ui("SDR artifact reduction", "Подавление артефактов SDR"));
+                    if(ImGui::SliderInt("##SdrCleanup", &cleanup, 0, 100, "%d%%"))
+                    {
+                        sdrCleanup.store(cleanup);
+                        overlayAction(SdrCleanup, cleanup);
+                    }
+                    ImGui::EndDisabled();
                     bool deband = debandEnabled.load();
                     if(toggle(ui("H.265 deband filter", "Фильтр полос H.265"), deband))
                     {
@@ -2738,6 +2749,10 @@ struct Dx12ReplayWindow::Pipeline
                         hdrPassthroughEnabled.store(hdrPass);
                         overlayAction(HdrPassthrough, hdrPass ? 1 : 0);
                     }
+                    if(hdrPass && hdrToneMapped && hdrBlockedByEffect)
+                        ImGui::TextColored(tint(1.0f, 0.62f, 0.04f),
+                            ui("HDR to SDR: active scaling or frame generation needs SDR.",
+                               "HDR в SDR: активное масштабирование или генерация кадров требует SDR."));
                     if(ImGui::Button(ui("Reset color", "Сбросить цвет")))
                     {
                         colorContrast.store(100); overlayAction(ColorContrast, 100);
@@ -3111,11 +3126,21 @@ struct Dx12ReplayWindow::Pipeline
         const bool activeDlssFg = wantDlss && refreshRate >= 119.0;
         const bool activeFsrFg = wantFsrFg && refreshRate >= 119.0;
         const bool activeSr = srModel && !srFailed && canDlssSr;
+        hdrBlockedByEffect = isPqStream && displayHdrCapable
+            && (useVsr || activeSr || activeDlssFg || activeFsrFg);
         const bool wantHdr10 = isPqStream && hdrPassthroughEnabled.load() && displayHdrCapable
-            && !useVsr && !activeSr && !activeDlssFg && !activeFsrFg;
+            && !hdrBlockedByEffect;
         updateSwapchainColorSpace(wantHdr10);
+        const bool previousHdr = hdrPassthroughActive;
+        const bool previousToneMap = hdrToneMapped;
         hdrPassthroughActive = wantHdr10 && (currentSwapchainColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
         hdrToneMapped = isHdrStream && !hdrPassthroughActive;
+        // Never interpolate a PQ frame with an SDR frame across a display or settings change.
+        if(previousHdr != hdrPassthroughActive || previousToneMap != hdrToneMapped)
+        {
+            historyValid = false;
+            srHistoryValid = false;
+        }
 
         bool justInitializedNgx = false;
         if(useSr && !sr)
@@ -3187,7 +3212,7 @@ struct Dx12ReplayWindow::Pipeline
         ComPtr<ID3D12Resource> backBuffer;
         check(swapchain->GetBuffer(swapchain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&backBuffer)), "DX12 back buffer");
         const float sharpness = effectiveSharpness(useSr, useFsr);
-        const bool splitActive = splitScreen.load() && (useSr || useVsr || useFsr);
+        const bool splitActive = splitScreen.load();
         const float splitPos = splitPosition.load();
         if(!eligible && !postInput)
             postInput = makeTexture(size, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, highPrecisionFormat);
@@ -3893,6 +3918,10 @@ Dx12ReplayWindow::Dx12ReplayWindow()
                 if(settings)
                     settings->setDx12Dither(value != 0);
                 break;
+            case SdrCleanup:
+                if(settings)
+                    settings->setDx12SdrCleanup(value);
+                break;
             case Deband:
                 if(settings)
                     settings->setDx12Deband(value != 0);
@@ -3977,6 +4006,7 @@ void Dx12ReplayWindow::bindSession(StreamSession *stream, QmlSettings *profile, 
     pipeline->keyboardDisabled.store(!profile->keyboardEnabled());
     pipeline->systemVolumeMode.store(profile->volumeControlsSystem());
     pipeline->ditherEnabled.store(profile->dx12Dither());
+    pipeline->sdrCleanup.store(profile->dx12SdrCleanup());
     pipeline->debandEnabled.store(profile->dx12Deband());
     pipeline->hdrPassthroughEnabled.store(profile->dx12HdrPassthrough());
     pipeline->hdrPaperWhite.store(profile->dx12HdrPaperWhite());
@@ -4099,6 +4129,7 @@ void Dx12ReplayWindow::refreshOverlay()
             pipeline->ambientStyle.store(settings->dx12AmbientStyle());
             pipeline->errorConcealment.store(settings->dx12ErrorConcealment());
             pipeline->ditherEnabled.store(settings->dx12Dither());
+            pipeline->sdrCleanup.store(settings->dx12SdrCleanup());
             pipeline->debandEnabled.store(settings->dx12Deband());
             pipeline->hdrPassthroughEnabled.store(settings->dx12HdrPassthrough());
             pipeline->hdrPaperWhite.store(settings->dx12HdrPaperWhite());

@@ -37,6 +37,10 @@ add_test(NAME unit COMMAND chiaki-unit)
 
 target_link_libraries(chiaki-unit chiaki-lib munit)
 
+add_executable(chiaki-packetstats-test packetstats.c)
+target_link_libraries(chiaki-packetstats-test chiaki-lib)
+add_test(NAME packetstats COMMAND chiaki-packetstats-test)
+
 if(CHIAKI_ENABLE_FFMPEG_DECODER)
 	target_link_libraries(chiaki-unit FFMPEG::avcodec FFMPEG::avutil)
 endif()

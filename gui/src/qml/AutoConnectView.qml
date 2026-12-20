@@ -11,20 +11,29 @@ Rectangle {
     property bool textVisible: false
     color: "#18181B"
 
+    function finishSearch(code) {
+        quickTimer.stop();
+        deadlineTimer.stop();
+        Chiaki.stopAutoConnect();
+        if (root.returnToLauncher && view.quickLaunch)
+            Qt.exit(code);
+        else
+            root.showMainView();
+    }
+
     function stop() {
         if (!allowClose)
             return;
-        Chiaki.stopAutoConnect();
-        if (root.returnToLauncher && view.quickLaunch)
-            Qt.exit(7);
-        else
-            root.showMainView();
+        finishSearch(7);
     }
 
     function cancel() {
         if(!allowClose)
             return;
-        quickTimer.stop();
+        if (view.quickLaunch) {
+            finishSearch(12);
+            return;
+        }
         view.textVisible = false;
         infoLabel.text = qsTr("Cancelling connection...");
         failTimer.start();
@@ -96,19 +105,23 @@ Rectangle {
         interval: 150
         repeat: true
         running: view.quickLaunch
-        readonly property double deadline: Date.now() + 12000
         onTriggered: {
             const result = Chiaki.tryQuickConnect();
             if (result === Chiaki.QuickConnectResult.Started) {
-                stop();
-            } else if (result === Chiaki.QuickConnectResult.ChooseConsole || Date.now() >= deadline) {
-                stop();
-                if (root.returnToLauncher)
-                    Qt.exit(7);
-                else
-                    root.showMainView();
+                quickTimer.stop();
+                deadlineTimer.stop();
+            } else if (result === Chiaki.QuickConnectResult.ChooseConsole) {
+                view.finishSearch(Chiaki.quickConnectFailureCode() || 7);
             }
         }
+    }
+
+    // Keep timeout independent of polling, including failures inside tryQuickConnect().
+    Timer {
+        id: deadlineTimer
+        interval: 12000
+        running: view.quickLaunch
+        onTriggered: view.finishSearch(Chiaki.quickConnectFailureCode() || 9)
     }
 
     Timer {

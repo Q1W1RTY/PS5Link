@@ -165,6 +165,8 @@ CHIAKI_EXPORT const char *chiaki_quit_reason_string(ChiakiQuitReason reason)
 			return "Remote has disconnected from Stream Connection the because Server shut down";
 		case CHIAKI_QUIT_REASON_PSN_REGIST_FAILED:
 			return "The Console Registration using PSN has failed";
+		case CHIAKI_QUIT_REASON_PSN_DATA_TIMEOUT:
+			return "Timed out establishing the PSN stream data connection";
 		case CHIAKI_QUIT_REASON_NONE:
 		default:
 			return "Unknown";
@@ -199,6 +201,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_init(ChiakiSession *session, Chiaki
 	chiaki_mutex_lock(&session->state_mutex);
 	session->should_stop = false;
 	session->ctrl_session_id_received = false;
+	session->ctrl_ps5_login_complete = false;
 	session->ctrl_login_pin_requested = false;
 	session->login_pin_entered = false;
 	session->psn_regist_succeeded = false;
@@ -417,6 +420,12 @@ static bool session_check_state_pred_ctrl_start(void *user)
 		   || session->ctrl_login_pin_requested;
 }
 
+static bool session_ready_for_data(void *user)
+{
+	// PS5 can defer the session ID until the remote data channel is open.
+	return session_check_state_pred_ctrl_start(user) || ((ChiakiSession *)user)->ctrl_ps5_login_complete;
+}
+
 static bool session_check_state_pred_pin(void *user)
 {
 	ChiakiSession *session = user;
@@ -539,7 +548,7 @@ static void *session_thread_func(void *arg)
 	if(err != CHIAKI_ERR_SUCCESS)
 		QUIT(quit);
 
-	err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_CTRL_START_MS, session_check_state_pred_ctrl_start, session);
+	err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_CTRL_START_MS, session_ready_for_data, session);
 	CHECK_STOP(quit_ctrl);
 
 	if(session->ctrl_failed)
@@ -577,7 +586,7 @@ static void *session_thread_func(void *arg)
 		session->login_pin = NULL;
 		session->login_pin_size = 0;
 		// wait for session id or new login pin request
-		err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_CTRL_START_MS, session_check_state_pred_ctrl_start, session);
+		err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_CTRL_START_MS, session_ready_for_data, session);
 		CHECK_STOP(quit_ctrl);
 	}
 
@@ -589,6 +598,7 @@ static void *session_thread_func(void *arg)
 		{
 			CHIAKI_LOGE(session->log, "!! Failed to create offer msg for data connection");
 			CHECK_STOP(quit_ctrl);
+			QUIT(quit_ctrl);
 		}
 		CHIAKI_LOGI(session->log, "Punching hole for data connection");
 		ChiakiEvent event_start = { 0 };
@@ -599,6 +609,9 @@ static void *session_thread_func(void *arg)
 		if (err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(session->log, "!! Failed to punch hole for data connection.");
+			CHECK_STOP(quit_ctrl);
+			if(err == CHIAKI_ERR_TIMEOUT && session->quit_reason == CHIAKI_QUIT_REASON_NONE)
+				session->quit_reason = CHIAKI_QUIT_REASON_PSN_DATA_TIMEOUT;
 			QUIT(quit_ctrl);
 		}
 		CHIAKI_LOGI(session->log, ">> Punched hole for data connection!");

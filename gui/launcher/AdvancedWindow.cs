@@ -123,6 +123,7 @@ internal sealed class AdvancedWindow : Window
             (0, T("Цвета", "Colors")), (1, T("Размытие", "Blur")), (2, T("Растянуть края", "Stretch edges")));
 
         picture.Children.Add(Heading(T("Обработка DX12", "DX12 processing")));
+        Integer(picture, "SdrCleanup", T("Подавление артефактов SDR, %", "SDR artifact reduction, %"), 0, 100, 5);
         Integer(picture, "Sharpness", T("Резкость CAS (−1 — авто)", "CAS sharpness (−1 for auto)"), -1, 100, 1);
         Toggle(picture, "VideoConcealment", T("Скрывать повреждённые кадры", "Conceal corrupt frames"));
         Toggle(picture, "Dither", T("Дизеринг", "Dithering"));

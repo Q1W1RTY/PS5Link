@@ -44,10 +44,14 @@ internal static class ClientRunner
     internal static Process RunIdleMonitor(string folder) =>
         Start(CreateStartInfo(folder, $"--launcher-controller-idle {Environment.ProcessId}"));
 
-    internal static async Task<int> RunAsync(string folder)
+    internal static async Task<int> RunAsync(string folder, LosslessScaling? preset)
     {
-        using var process = Start(CreateStartInfo(folder,
-            "--online --quick-connect --launcher-session --exit-app-on-stream-exit"));
+        var info = CreateStartInfo(folder, "--online --quick-connect --launcher-session --exit-app-on-stream-exit");
+        if (preset != null)
+            info.Environment["PS5LINK_LSFG_FPS"] = preset.Fps.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        else
+            info.Environment.Remove("PS5LINK_LSFG_FPS");
+        using var process = Start(info);
         await process.WaitForExitAsync().ConfigureAwait(false);
         return process.ExitCode;
     }

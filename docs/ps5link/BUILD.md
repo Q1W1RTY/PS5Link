@@ -22,7 +22,8 @@ Run the packaging script from PowerShell:
 ./scripts/build-installer.ps1
 ```
 
-The script configures and builds the native client, runs CTest, publishes the
+The script configures and builds the native client, runs CTest and the
+launcher’s offline Lossless Scaling profile tests, publishes the
 self-contained launcher, stages the MSYS2 dependencies and compiles the
 installer. The installer and SHA-256 checksum are written to
 `build-offline/release`. Use `-MsysRoot` and `-Iscc` for non-default tool

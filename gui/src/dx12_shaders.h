@@ -29,7 +29,7 @@ inline constexpr char kColorShader[] = R"(
         float hdrMode;       // 0 = SDR, 1 = PQ->SDR (BT.2390), 2 = HLG->SDR (BT.2390), 3 = Native HDR10 PQ passthrough
         float hdrPaperWhite; // SDR reference paper white in nits (default 203)
         float sourceGamut;   // 0 = BT.2020, 1 = BT.709, 2 = Display P3 (D65)
-        float colorPadding;
+        float cleanup;
     };
 
     struct Vertex {
@@ -194,10 +194,34 @@ inline constexpr char kColorShader[] = R"(
         return linearToSrgb(lerp(float3(l709, l709, l709), rec709, chroma));
     }
 
+    float readY(float2 uv) {
+        return (luma.SampleLevel(linearClamp, float3(clamp(uv, 0.0, maxLumaUv), 0), 0) - lumaOffset) * lumaScale;
+    }
+
+    // Work in source pixels, before RGB conversion and scaling. Only smooth weak
+    // steps between locally flat regions. A linear ramp has zero correction.
+    float cleanAxis(float2 uv, float2 stepUv, float y) {
+        float a = readY(uv - stepUv), b = readY(uv + stepUv);
+        float aa = readY(uv - 2.0 * stepUv), bb = readY(uv + 2.0 * stepUv);
+        float jump = max(abs(a - y), abs(b - y));
+        float variation = max(abs(a - aa), abs(b - bb));
+        float flat = 1.0 - smoothstep(0.008, 0.040, variation);
+        float weak = 1.0 - smoothstep(0.024, 0.065, jump);
+        return (0.5 * (a + b) - y) * flat * weak;
+    }
+
     float4 pixelMain(Vertex v) : SV_Target {
         float2 baseUv = v.uv * visibleRatio;
         float2 lumaUv = clamp(baseUv, float2(0.0, 0.0), maxLumaUv);
         float y = (luma.Sample(linearClamp, float3(lumaUv, 0)) - lumaOffset) * lumaScale;
+        if (cleanup > 0.0) {
+            float2 texel = invChromaTexSize * 0.5;
+            float dx = cleanAxis(lumaUv, float2(texel.x, 0), y);
+            float dy = cleanAxis(lumaUv, float2(0, texel.y), y);
+            // Preserve small luma steps in bright SDR gradients before upscaling.
+            float cleanupWeight = 1.0 - smoothstep(0.72, 0.92, y);
+            y += cleanupWeight * clamp((dx + dy) * (0.5 * cleanup), -0.012, 0.012);
+        }
         float2 cbcr = (sampleChromaBicubic(baseUv) - chromaOffset) * chromaScale;
         float r = y + 2.0 * (1.0 - kr) * cbcr.y;
         float b = y + 2.0 * (1.0 - kb) * cbcr.x;
@@ -518,7 +542,7 @@ inline constexpr char kPostProcessShader[] = R"(
         float debandEnabled;
         float ditherScale;
         float hdrPassthrough;
-        float pad0;
+        float sdrAdaptive;
     };
 
     float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -551,6 +575,8 @@ inline constexpr char kPostProcessShader[] = R"(
         float diff = max(maxDiff.r, max(maxDiff.g, maxDiff.b));
         // Only blend inside low-contrast flat gradients (< ~5.5 / 255).
         float blend = 1.0 - smoothstep(0.010, 0.024, diff);
+        if (sdrAdaptive > 0.5)
+            blend *= 1.0 - smoothstep(0.72, 0.92, luma(center));
         return lerp(center, avg, blend);
     }
 
@@ -571,6 +597,23 @@ inline constexpr char kPostProcessShader[] = R"(
         float minL = min(lc, min(min(ln, ls), min(lw, le)));
         float maxL = max(lc, max(max(ln, ls), max(lw, le)));
         float amp = sqrt(saturate(min(minL, 1.0 - maxL) / max(maxL, 1e-4)));
+        if (sdrAdaptive > 0.5) {
+            // Avoid boosting compression noise, text outlines and isolated peaks.
+            float rangeY = maxL - minL;
+            float detail = smoothstep(0.022, 0.075, rangeY)
+                         * (1.0 - smoothstep(0.20, 0.55, rangeY));
+            float residual = lc - 0.25 * (ln + ls + lw + le);
+            float gain = sharpness * (0.65 + 0.85 * amp) * detail;
+            float limit = min(0.035, rangeY * 0.16);
+            float delta = clamp(residual * gain, -limit, limit);
+            delta = clamp(delta, minL - lc - 0.002, maxL - lc + 0.002);
+            // Fade out near white and keep the same delta for all channels.
+            // A bright channel must not clip before the other two.
+            float peak = max(c.r, max(c.g, c.b));
+            delta *= 1.0 - smoothstep(0.72, 0.92, lc);
+            delta = min(delta, 0.5 * max(0.0, 1.0 - peak));
+            return saturate(c + delta);
+        }
         float weight = -sharpness * 0.2 * amp;
         float3 sharpened = (c + (n + s + w + e) * weight) / (1.0 + 4.0 * weight);
         return saturate(sharpened);

@@ -729,16 +729,18 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	packet_loss_timer->setInterval(200);
 	packet_loss_timer->start();
 	connect(packet_loss_timer, &QTimer::timeout, this, [this]() {
-		if(packet_loss_history.size() > 10)
-			packet_loss_history.takeFirst();
-		packet_loss_history.append(session.stream_connection.congestion_control.packet_loss);
-		double packet_loss = 0;
-		for(auto v : std::as_const(packet_loss_history))
-			packet_loss += v / packet_loss_history.size();
-		if(packet_loss != average_packet_loss)
+		const auto measurement = chiaki_packet_stats_get_latest(&session.stream_connection.packet_stats);
+		const uint64_t now = chiaki_time_now_monotonic_ms();
+		const bool fresh_loss = packet_loss_history.append(now, measurement.measured_at_ms,
+			measurement.received, measurement.lost);
+		if(fresh_loss)
 		{
-			average_packet_loss = packet_loss;
-			emit AveragePacketLossChanged();
+			const double average = packet_loss_history.ratio();
+			if(average != average_packet_loss)
+			{
+				average_packet_loss = average;
+				emit AveragePacketLossChanged();
+			}
 		}
         auto &connection = session.stream_connection;
         // Non-blocking lock: Takion holds state_mutex while invoking BlockingQueuedConnection
@@ -750,7 +752,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 #ifdef PS5LINK_BUILD
         const auto stats = receiver ? chiaki_video_receiver_get_recovery_stats(receiver) : ChiakiVideoRecoveryStats{};
         uint64_t live_rtt_us = receiver ? chiaki_takion_send_buffer_get_rtt_us(&connection.takion.send_buffer) : 0;
-        if(!live_rtt_us)
+        if(receiver && !live_rtt_us)
             live_rtt_us = session.rtt_us;
         rtt_ms = live_rtt_us / 1000.0;
 #endif
@@ -764,7 +766,6 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 			}
 			pending_frames_lost = total;
 #ifdef PS5LINK_BUILD
-            const quint64 now = chiaki_time_now_monotonic_ms();
             const quint64 elapsed = now - bitrate_window_start_ms;
             if(!bitrate_window_start_ms || elapsed >= 1000)
             {
@@ -798,13 +799,14 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
             if(route_health_monitoring_enabled && route_health_monitor.verdict() == RouteHealthVerdict::Pending)
             {
                 const RouteHealthSample sample{
-                    now,
-                    average_packet_loss,
+                    chiaki_time_now_monotonic_ms(),
+                    fresh_loss ? static_cast<double>(measurement.lost) / (measurement.received + measurement.lost) : 0.0,
                     stats.fec_recovered_frames,
-                    stats.assembled_video_bytes
+                    stats.assembled_video_bytes,
+                    fresh_loss
                 };
                 const RouteHealthVerdict verdict = route_health_monitor.evaluate(sample);
-                if(verdict == RouteHealthVerdict::Healthy)
+                if(verdict == RouteHealthVerdict::Healthy || verdict == RouteHealthVerdict::Inconclusive)
                 {
                     const uint16_t local_port = GetStreamLocalPort();
                     if(route_health_monitor.shouldSavePort() && local_port >= 1024)

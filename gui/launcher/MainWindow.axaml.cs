@@ -50,6 +50,9 @@ internal sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        if (LosslessScaling.Installed())
+            foreach (var preset in LosslessScaling.Presets)
+                Generator.Items.Add(new ComboBoxItem { Content = preset.Caption });
         VersionText.Text = $"v{ReleaseUpdate.CurrentVersion}";
         russian = LauncherLanguage.LoadRussian();
         LoadState();
@@ -218,7 +221,7 @@ internal sealed partial class MainWindow : Window
             RefreshConsolePicker(savedConsole);
             Dx12.IsChecked = prefs.Dx12;
             Timing.SelectedIndex = prefs.Timing;
-            Generator.SelectedIndex = prefs.Generator;
+            Generator.SelectedIndex = prefs.Generator >= 0 && prefs.Generator < Generator.ItemCount ? prefs.Generator : 0;
             Upscale.SelectedIndex = prefs.Upscale;
             Target.SelectedIndex = prefs.Target;
             Buffer.SelectedIndex = prefs.Buffer;
@@ -606,7 +609,22 @@ internal sealed partial class MainWindow : Window
             ToolTip.SetTip(RtxPreset, hasVsrModule
                 ? Localize("RTX VSR Medium · баланс 60 FPS", "RTX VSR Medium · balanced 60 FPS")
                 : missingVsr);
-            Timing.IsEnabled = editable && dx12;
+            var ls = dx12 ? LosslessScaling.FromIndex(Generator.SelectedIndex) : null;
+            Timing.IsVisible = ls == null;
+            LsTiming.IsVisible = LsPanel.IsVisible = ls != null;
+            if (ls != null)
+            {
+                LsInfo.Text = Localize("На время стрима · 1080p без рамки · низкая задержка · WGC. ",
+                    "During streaming · 1080p borderless · low latency · WGC. ") +
+                    (LosslessScaling.Initialized
+                        ? Localize("В Lossless Scaling нужен отдельный профиль PS5Link для PS5Link.exe с LSFG 4 Fixed и отключённым масштабированием. Перед сменой режима закрой LS, включая трей.",
+                            "Create a dedicated PS5Link profile for PS5Link.exe with LSFG 4 Fixed and scaling off. Exit LS including the tray before switching modes.")
+                        : Localize("Открой Lossless Scaling и создай профиль PS5Link для PS5Link.exe с LSFG 4 Fixed.",
+                            "Open Lossless Scaling and create a PS5Link profile for PS5Link.exe with LSFG 4 Fixed."));
+                LsOpen.Content = Localize("Открыть Lossless Scaling", "Open Lossless Scaling");
+                LsOpen.IsEnabled = editable;
+            }
+            Timing.IsEnabled = editable && dx12 && ls == null;
             Generator.IsEnabled = editable && dx12 && !useDlss;
             Target.IsEnabled = editable && canSelectTarget;
             string needsDx12 = Localize("Требуется Direct3D 12", "Requires Direct3D 12");
@@ -635,10 +653,17 @@ internal sealed partial class MainWindow : Window
                     _ => ""
                 }
                 : "";
-            string generator = Generator.SelectedIndex == 1 && !russian
-                ? " · Interp. ×2" : GeneratorNames[Math.Max(0, Generator.SelectedIndex)];
+            string generator = ls != null ? " · " + ls.Caption : Generator.SelectedIndex == 1 && !russian
+                ? " · Interp. ×2" : GeneratorNames[Generator.SelectedIndex is >= 1 and <= 3 ? Generator.SelectedIndex : 0];
             ScalingText.Text = dx12 && Upscale.SelectedIndex is >= 2 and <= 5 && !hasVsrModule
                 ? missingVsr : scaling + targetBadge + (dx12 && !useDlss ? generator : "");
+
+            bool hdrProfile = profileSnapshot?.Advanced["RemoteCodec"]?.GetValue<int>() == 2;
+            HdrFallbackWarning.IsVisible = dx12 && hdrProfile && (useDlss || Generator.SelectedIndex is 2 or 3
+                || (hasVsrModule && Upscale.SelectedIndex is >= 2 and <= 5));
+            HdrFallbackWarning.Text = Localize(
+                "Если выбранная обработка активна, HDR-поток будет преобразован в SDR. Для прямого HDR10 выбери «Шейдер» или FSR 1.0 и выключи генерацию DLSS/FSR.",
+                "When the selected effect is active, HDR input is converted to SDR. For native HDR10, select Shader or FSR 1.0 and disable DLSS/FSR frame generation.");
 
             bool presetSettings = dx12 && Timing.SelectedIndex == 0 &&
                 Generator.SelectedIndex == 0 && Target.SelectedIndex == 0;
@@ -648,6 +673,15 @@ internal sealed partial class MainWindow : Window
         finally
         {
             syncing = false;
+        }
+    }
+
+    private void OpenLosslessScaling(object? sender, RoutedEventArgs e)
+    {
+        try { LosslessScaling.OpenSteam(); }
+        catch (Exception error) when (IsSettingsError(error))
+        {
+            SetStatus("Не удалось открыть Steam", "Could not open Steam", 0xFF453A);
         }
     }
 
@@ -763,14 +797,39 @@ internal sealed partial class MainWindow : Window
                 }
             }
             await SaveClientSettingsAsync();
+            var ls = Dx12.IsChecked == true ? LosslessScaling.FromIndex(Generator.SelectedIndex) : null;
+            try
+            {
+                await LosslessScaling.PrepareAsync(ls, windowLifetime.Token);
+            }
+            catch (InvalidOperationException)
+            {
+                SetStatus("Закрой Lossless Scaling в трее и повтори запуск", "Exit Lossless Scaling in the tray and retry", 0xFF453A);
+                return;
+            }
+            catch (Exception error) when (error is InvalidDataException or System.Xml.XmlException or IOException
+                or UnauthorizedAccessException or TimeoutException or Win32Exception)
+            {
+                System.Diagnostics.Trace.WriteLine(error);
+                SetStatus("Проверь запуск LS и профиль PS5Link · LSFG 4 Fixed", "Check LS startup and the PS5Link profile · LSFG 4 Fixed", 0xFF453A);
+                return;
+            }
             StopIdleMonitor();
-            int exitCode = await ClientRunner.RunAsync(folder);
+            int exitCode = await ClientRunner.RunAsync(folder, ls);
             if (!windowLifetime.IsCancellationRequested)
                 await LoadClientSettingsAsync();
             if (exitCode == 0)
                 SetStatus("Стрим завершён", "Stream ended", 0x30D158);
             else if (exitCode == 7)
-                SetStatus("Консоль не найдена. Проверь сеть или вход в PSN.", "Console unavailable. Check the network or PSN sign-in.", 0xFF453A);
+                SetStatus("Консоль не найдена. Проверь выбор консоли и Remote Play.", "Console not found. Check console selection and Remote Play.", 0xFF453A);
+            else if (exitCode == 9)
+                SetStatus("Поиск консоли занял больше 12 секунд", "Console search timed out after 12 seconds", 0xFF453A);
+            else if (exitCode == 10)
+                SetStatus("Не удалось получить список консолей PSN", "Could not retrieve the PSN console list", 0xFF453A);
+            else if (exitCode == 11)
+                SetStatus("PSN вернула ошибку при поиске консоли", "PSN returned an error during console search", 0xFF453A);
+            else if (exitCode == 12)
+                SetStatus("Подключение отменено", "Connection cancelled", 0xFF9F0A);
             else
                 SetStatus($"Ошибка запуска ({exitCode})", $"Launch error ({exitCode})", 0xFF453A);
         }

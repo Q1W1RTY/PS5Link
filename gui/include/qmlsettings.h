@@ -261,6 +261,8 @@ public:
     void setAlwaysRequestIdr(bool enabled);
     bool dx12Dither() const { return settings->GetDx12Dither(); }
     void setDx12Dither(bool enabled) { settings->SetDx12Dither(enabled); }
+    int dx12SdrCleanup() const { return settings->GetDx12SdrCleanup(); }
+    void setDx12SdrCleanup(int value) { settings->SetDx12SdrCleanup(value); }
     bool dx12Deband() const { return settings->GetDx12Deband(); }
     void setDx12Deband(bool enabled) { settings->SetDx12Deband(enabled); }
     bool dx12HdrPassthrough() const { return settings->GetDx12HdrPassthrough(); }

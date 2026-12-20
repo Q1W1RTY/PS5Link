@@ -1,6 +1,9 @@
 #include <ps5link.h>
 #ifdef PS5LINK_BUILD
 #include <dx12replay.h>
+#include <sessionlog.h>
+#include <QFile>
+#include <QElapsedTimer>
 #include <ps5linklocale.h>
 #ifdef _WIN32
 #include <ds5bt.h>
@@ -228,6 +231,19 @@ static bool frame_can_use_direct_render(const AVFrame *frame, bool use_opengl_re
 #define WAKEUP_WAIT_SECONDS 25
 // A wakeup is one UDP packet, so it is resent this often while a session waits for the console to wake
 #define WAKEUP_RESEND_MS 1000
+#ifdef PS5LINK_BUILD
+// SessionLog starts only after discovery. Keep a bounded, credential-free record of the earlier step.
+static void logConsoleSearch(const QString &event)
+{
+    const QString dir = GetLogBaseDir();
+    if(dir.isEmpty())
+        return;
+    QFile file(dir + QStringLiteral("/ps5link-discovery.log"));
+    if(file.open(QIODevice::WriteOnly | (file.size() > 65536 ? QIODevice::Truncate : QIODevice::Append)))
+        file.write((QDateTime::currentDateTime().toString(Qt::ISODateWithMs) + " " + event + "\n").toUtf8());
+}
+#endif
+
 static QMutex chiaki_log_mutex;
 static ChiakiLog *chiaki_log_ctx = nullptr;
 static QtMessageHandler qt_msg_handler = nullptr;
@@ -320,7 +336,27 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(&psn_connection_thread, &QThread::finished, worker, &QObject::deleteLater);
     connect(this, &QmlBackend::psnConnect, worker, &PsnConnectionWorker::ConnectPsnConnection);
     connect(worker, &PsnConnectionWorker::resultReady, this, &QmlBackend::checkPsnConnection);
-    connect(&psn_hosts_watcher, &QFutureWatcher<void>::finished, [this]{ this->updating_psn_hosts = false; });
+    connect(&psn_hosts_watcher, &QFutureWatcher<PsnScan>::finished, this, [this] {
+        const auto scan = psn_hosts_watcher.result();
+        updating_psn_hosts = false;
+        if(scan.source != this->settings)
+        {
+            updatePsnHosts();
+            return;
+        }
+        // Only publish on the GUI thread. The window can close during a slow lookup.
+        psn_scan_exit_code = scan.error == CHIAKI_ERR_SUCCESS ? 7 :
+            scan.error == CHIAKI_ERR_HTTP_NONOK ? 11 : 10;
+        for(const auto &host : scan.hosts)
+        {
+            if(!psn_nickname_hosts.contains(host.GetName()))
+                psn_nickname_hosts.insert(host.GetName(), host);
+            if(host.IsPS5() ? this->settings->GetNicknameRegisteredHostRegistered(host.GetName())
+                            : this->settings->GetPS4RegisteredHostsRegistered() > 0)
+                psn_hosts.insert(host.GetDuid(), host);
+        }
+        emit hostsChanged();
+    });
     psn_connection_thread.start();
 
     setConnectState(PsnConnectState::NotStarted);
@@ -713,6 +749,9 @@ void QmlBackend::profileChanged()
         settings->deleteLater();
     settings_allocd = true;
     settings = settings_copy;
+    psn_hosts.clear();
+    psn_nickname_hosts.clear();
+    psn_scan_exit_code = 0;
 #if defined(PS5LINK_BUILD) && defined(_WIN32)
     Ds5BtManager::instance().setIdlePolicy({settings->GetGamepadIdleEnabled(), settings->GetGamepadIdleDesktop(),
         settings->GetGamepadIdleStream(), settings->GetGamepadIdleKeepCharging()});
@@ -977,6 +1016,7 @@ bool QmlBackend::autoConnect() const
 void QmlBackend::psnCancel(bool stop_thread)
 {
 #ifdef PS5LINK_BUILD
+    psn_data_retry_available = false;
     clearRouteRerollState();
 #endif
     if(session)
@@ -1080,6 +1120,10 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     }
 
     session_info = connect_info;
+#ifdef PS5LINK_BUILD
+    if(!route_reroll_pending)
+        psn_data_retry_available = !connect_info.duid.isEmpty() && !qApp->property("ps5linkPsnTestSeconds").toInt();
+#endif
     window->setStreamMaxFPS(connect_info.video_profile.max_fps);
     disable_zero_copy = !settings->GetUseZeroCopy();
     {
@@ -1431,6 +1475,17 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             return;
 
 #ifdef PS5LINK_BUILD
+        if(reason == CHIAKI_QUIT_REASON_PSN_DATA_TIMEOUT && psn_data_retry_available && !route_reroll_pending)
+        {
+            psn_data_retry_available = false;
+            route_reroll_info = session_info;
+            route_reroll_info.hw_device_ctx = nullptr;
+            route_reroll_pending = true;
+            route_reroll_message = ps5LinkUsesRussian()
+                ? QStringLiteral("PS5 не подтвердила канал стрима. Повторяю подключение один раз…")
+                : QStringLiteral("PS5 stream setup timed out. Retrying once...");
+            emit routeRerollChanged();
+        }
         const bool reroll = route_reroll_pending;
 #else
         const bool reroll = false;
@@ -1557,6 +1612,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 bool QmlBackend::closeRequested()
 {
 #ifdef PS5LINK_BUILD
+    psn_data_retry_available = false;
     clearRouteRerollState();
 #endif
     if (!session)
@@ -1901,6 +1957,9 @@ QmlBackend::QuickConnectResult QmlBackend::tryQuickConnect()
         }
     }
 
+    // With LAN discovery disabled there is nothing else to wait for after PSN responds.
+    if (!discoveryEnabled() && psn_scan_exit_code)
+        return QuickConnectResult::ChooseConsole;
     return discoveryEnabled() || !settings->GetPsnRefreshToken().isEmpty()
         ? QuickConnectResult::Waiting : QuickConnectResult::ChooseConsole;
 }
@@ -2046,11 +2105,12 @@ bool QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
 
 void QmlBackend::stopSession(bool sleep)
 {
-    if (!session)
-        return;
 #ifdef PS5LINK_BUILD
+    psn_data_retry_available = false;
     clearRouteRerollState();
 #endif
+    if (!session)
+        return;
 
     if (!session_info.nickname.isEmpty())
     {
@@ -3056,25 +3116,37 @@ void QmlBackend::updatePsnHosts()
         qCInfo(chiakiGui) << "Already updating psn hosts, skipping...";
         return;
     }
-    psn_hosts_future = QtConcurrent::run(&QmlBackend::updatePsnHostsThread, this);
-    psn_hosts_watcher.setFuture(psn_hosts_future);
     updating_psn_hosts = true;
+    psn_scan_exit_code = 0;
+    psn_hosts_watcher.setFuture(QtConcurrent::run(&QmlBackend::updatePsnHostsThread,
+        settings->GetPsnAuthToken(), settings->GetLogLevelMask(), QPointer<Settings>(settings)));
 }
 
-void QmlBackend::updatePsnHostsThread()
+QmlBackend::PsnScan QmlBackend::updatePsnHostsThread(QString psn_token, uint32_t mask, QPointer<Settings> source)
 {
-    QString psn_token = settings->GetPsnAuthToken();
+    PsnScan scan;
+    scan.source = source;
     if(psn_token.isEmpty())
-        return;
+        return scan;
 
     ChiakiHolepunchDeviceInfo *device_info_ps5 = nullptr;
     size_t num_devices_ps5 = 0;
     ChiakiLog backend_log;
-    chiaki_log_init(&backend_log, settings->GetLogLevelMask(), chiaki_log_cb_print, nullptr);
+    chiaki_log_init(&backend_log, mask, chiaki_log_cb_print, nullptr);
     for(int i = 0; i < PSN_DEVICES_TRIES; i++)
     {
-        ChiakiErrorCode err = chiaki_holepunch_list_devices(psn_token.toUtf8().constData(), CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5, &device_info_ps5, &num_devices_ps5, &backend_log);
-        if (err != CHIAKI_ERR_SUCCESS)
+#ifdef PS5LINK_BUILD
+        QElapsedTimer elapsed;
+        elapsed.start();
+        logConsoleSearch(QStringLiteral("PSN lookup attempt=%1").arg(i + 1));
+#endif
+        scan.error = chiaki_holepunch_list_devices(psn_token.toUtf8().constData(), CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5, &device_info_ps5, &num_devices_ps5, &backend_log);
+#ifdef PS5LINK_BUILD
+        logConsoleSearch(QStringLiteral("PSN result=%1 devices=%2 elapsed_ms=%3")
+            .arg(QString::fromLatin1(chiaki_error_string(scan.error)))
+            .arg(scan.error == CHIAKI_ERR_SUCCESS ? num_devices_ps5 : 0).arg(elapsed.elapsed()));
+#endif
+        if (scan.error != CHIAKI_ERR_SUCCESS)
         {
             if(PSN_DEVICES_TRIES - i > 1)
             {
@@ -3098,27 +3170,12 @@ void QmlBackend::updatePsnHostsThread()
         QByteArray duid_bytes(reinterpret_cast<char*>(dev.device_uid), sizeof(dev.device_uid));
         QString duid = QString(duid_bytes.toHex());
         QString name = QString(dev.device_name);
-        bool ps5 = true;
-        PsnHost psn_host(duid, name, ps5);
-        if(!psn_nickname_hosts.contains(name))
-            psn_nickname_hosts.insert(name, psn_host);
-	    if(!psn_hosts.contains(duid) && settings->GetNicknameRegisteredHostRegistered(name))
-		    psn_hosts.insert(duid, psn_host);
+        scan.hosts.append(PsnHost(duid, name, true));
     }
-    QByteArray duid_bytes(32, 'A');
-    QString duid = QString(duid_bytes.toHex());
-    QString name = QString("Main PS4 Console");
-    bool ps5 = false;
-    PsnHost psn_host(duid, name, ps5);
-    if(!psn_nickname_hosts.contains(name))
-        psn_nickname_hosts.insert(name, psn_host);
-    if(!psn_hosts.contains(duid) && (settings->GetPS4RegisteredHostsRegistered() > 0))
-        psn_hosts.insert(duid, psn_host);
-
-    emit hostsChanged();
-    qCInfo(chiakiGui) << "Updated PSN hosts";
+    scan.hosts.append(PsnHost(QString(QByteArray(32, 'A').toHex()), QStringLiteral("Main PS4 Console"), false));
     if(device_info_ps5)
         chiaki_holepunch_free_device_list(&device_info_ps5);
+    return scan;
 }
 
 void QmlBackend::refreshPsnToken()

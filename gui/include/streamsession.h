@@ -31,6 +31,7 @@
 #include "sessionlog.h"
 #include "controllermanager.h"
 #include "settings.h"
+#include "packetlosswindow.h"
 #ifdef PS5LINK_BUILD
 #include "routehealth.h"
 #endif
@@ -207,7 +208,7 @@ class StreamSession : public QObject
         StartupRouteHealthMonitor route_health_monitor;
 #endif
 		double packet_loss_max = 0;
-		QList<double> packet_loss_history;
+		PacketLossWindow packet_loss_history;
 		QAtomicInteger<quint64> decoder_flush_generation{0};
 		bool cant_display = false;
 		int haptics_handheld;

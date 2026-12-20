@@ -124,6 +124,12 @@
                 <TextBlock x:Name="RendererText" FontWeight="SemiBold" Margin="0,0,8,0" VerticalAlignment="Center" />
                 <TextBlock x:Name="ScalingText" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" />
               </WrapPanel>
+              <StackPanel x:Name="LsPanel" IsVisible="False" Spacing="4">
+                <TextBlock x:Name="LsInfo" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+                <Button x:Name="LsOpen" Click="OpenLosslessScaling" HorizontalAlignment="Left" />
+              </StackPanel>
+              <TextBlock x:Name="HdrFallbackWarning" Classes="muted" FontSize="11"
+                         IsVisible="False" TextWrapping="Wrap" />
             </StackPanel>
           </Grid>
         </Border>
@@ -153,6 +159,8 @@
                   ColumnSpacing="12" RowSpacing="5">
               <TextBlock Text="{DynamicResource LangTiming}" Classes="settingHelp"
                          ToolTip.Tip="{DynamicResource LangTimingHelp}" VerticalAlignment="Center" />
+              <TextBlock x:Name="LsTiming" Grid.Column="1" IsVisible="False" VerticalAlignment="Center"
+                         Text="{DynamicResource LangLowLatency}" />
               <ComboBox x:Name="Timing" Grid.Column="1" SelectedIndex="0" AutomationProperties.Name="{DynamicResource LangTiming}"
                          Classes="settingHelp" ToolTip.Tip="{DynamicResource LangTimingHelp}"
                          AutomationProperties.HelpText="{DynamicResource LangTimingHelp}">

@@ -1635,7 +1635,9 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
     const int our_offer_req_id = session->local_req_id;
     session->local_req_id++;
     session->our_offer_msg->req_id = our_offer_req_id;
-    send_offer(session);
+    err = send_offer(session);
+    if(err != CHIAKI_ERR_SUCCESS)
+        goto cleanup;
 
     // Wait for ACK of OFFER, ignore other OFFERs, simply ACK them
     err = wait_for_session_message_ack(

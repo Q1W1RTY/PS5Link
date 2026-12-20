@@ -15,6 +15,7 @@
 #include <QSet>
 #include <QUrl>
 #include <QFutureWatcher>
+#include <QPointer>
 #include <QFuture>
 #include <QAtomicInteger>
 #ifdef CHIAKI_HAVE_WEBENGINE
@@ -209,6 +210,7 @@ public:
     Q_INVOKABLE void unhideHost(const QString &mac_string);
     Q_INVOKABLE bool registerHost(const QString &host, const QString &psn_id, const QString &pin, const QString &cpin, bool broadcast, int target, const QJSValue &callback);
     Q_INVOKABLE QuickConnectResult tryQuickConnect();
+    Q_INVOKABLE int quickConnectFailureCode() const { return psn_scan_exit_code; }
     Q_INVOKABLE void connectToHost(int index, QString nickname = QString());
     Q_INVOKABLE void stopSession(bool sleep);
     Q_INVOKABLE void sessionGoHome();
@@ -301,7 +303,12 @@ private:
     void updateControllerMappings();
     void updateDiscoveryHosts();
     void updatePsnHosts();
-    void updatePsnHostsThread();
+    struct PsnScan {
+        ChiakiErrorCode error = CHIAKI_ERR_UNKNOWN;
+        QList<PsnHost> hosts;
+        QPointer<Settings> source;
+    };
+    static PsnScan updatePsnHostsThread(QString token, uint32_t mask, QPointer<Settings> source);
     void updateAudioVolume();
     void resumeFromSleep();
     uint32_t getStreamShortcut() const;
@@ -327,6 +334,7 @@ private:
     QAtomicInteger<int> dx12_frame_gap{0};
     QAtomicInteger<quint64> decoded_frames{0};
     bool route_reroll_pending = false;
+    bool psn_data_retry_available = false;
     int route_reroll_attempts = 0;
     QString route_reroll_message;
     StreamSessionConnectInfo route_reroll_info = {};
@@ -347,8 +355,8 @@ private:
     bool controller_mapping_default_mapping = false;
     bool controller_mapping_altered = false;
     bool updating_psn_hosts = false;
-    QFutureWatcher<void> psn_hosts_watcher;
-    QFuture<void> psn_hosts_future;
+    QFutureWatcher<PsnScan> psn_hosts_watcher;
+    int psn_scan_exit_code = 0;
     bool disable_zero_copy = false;
     QMutex hw_transfer_state_mutex;
     QSet<int> logged_hw_transfer_formats;

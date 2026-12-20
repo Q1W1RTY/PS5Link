@@ -390,7 +390,7 @@ int Settings::RunLauncherSettingsCommand(const QString &profile, bool write)
     const QJsonObject values{
         {"Dx12", active.GetDx12Enabled()},
         {"Timing", timing == 2 ? 2 : 1 - timing},
-        {"Generator", active.GetDx12FrameGeneration()},
+        {"Generator", active.GetLauncherGenerator()},
         {"Upscale", upscale},
         {"Target", indexOf(heights, active.GetDx12UpscaleHeight())},
         {"Buffer", active.GetVideoReorderWindowMs() / 8},
@@ -453,6 +453,7 @@ int Settings::RunLauncherSettingsCommand(const QString &profile, bool write)
     add("Sharpness", &Settings::GetDx12Sharpness, &Settings::SetDx12Sharpness, -1, 100);
     add("VideoConcealment", &Settings::GetDx12ErrorConcealment, &Settings::SetDx12ErrorConcealment);
     add("Dither", &Settings::GetDx12Dither, &Settings::SetDx12Dither);
+    add("SdrCleanup", &Settings::GetDx12SdrCleanup, &Settings::SetDx12SdrCleanup, 0, 100);
     add("Deband", &Settings::GetDx12Deband, &Settings::SetDx12Deband);
     add("Hdr", &Settings::GetDx12HdrPassthrough, &Settings::SetDx12HdrPassthrough);
     add("HdrPaperWhite", &Settings::GetDx12HdrPaperWhite, &Settings::SetDx12HdrPaperWhite, 120, 400);
@@ -535,7 +536,7 @@ int Settings::RunLauncherSettingsCommand(const QString &profile, bool write)
     if(!request.value("Values").isObject())
         return 2;
     const auto patch = request.value("Values").toObject();
-    const QJsonObject limits{{"Timing", 2}, {"Generator", 3}, {"Upscale", 7}, {"Target", 3},
+    const QJsonObject limits{{"Timing", 2}, {"Generator", 8}, {"Upscale", 7}, {"Target", 3},
         {"Buffer", 2}, {"Lightbar", 3}, {"Polling", 3}};
     for(auto it = patch.constBegin(); it != patch.constEnd(); ++it)
     {
@@ -1112,12 +1113,16 @@ ChiakiVideoResolutionPreset Settings::GetResolutionRemotePS4() const
 
 ChiakiVideoResolutionPreset Settings::GetResolutionLocalPS5() const
 {
+	if(qEnvironmentVariableIsSet("PS5LINK_LSFG_FPS"))
+		return CHIAKI_VIDEO_RESOLUTION_PRESET_1080p;
 	auto s = settings.value("settings/resolution_local_ps5", resolutions[resolution_default_ps5_local]).toString();
 	return resolutions.key(s, resolution_default_ps5_local);
 }
 
 ChiakiVideoResolutionPreset Settings::GetResolutionRemotePS5() const
 {
+	if(qEnvironmentVariableIsSet("PS5LINK_LSFG_FPS"))
+		return CHIAKI_VIDEO_RESOLUTION_PRESET_1080p;
 	auto s = settings.value("settings/resolution_remote_ps5", resolutions[resolution_default_ps5_remote]).toString();
 	return resolutions.key(s, resolution_default_ps5_remote);
 }
@@ -1163,12 +1168,16 @@ ChiakiVideoFPSPreset Settings::GetFPSRemotePS4() const
 
 ChiakiVideoFPSPreset Settings::GetFPSLocalPS5() const
 {
+	if(qEnvironmentVariableIsSet("PS5LINK_LSFG_FPS"))
+		return qEnvironmentVariableIntValue("PS5LINK_LSFG_FPS") == 30 ? CHIAKI_VIDEO_FPS_PRESET_30 : CHIAKI_VIDEO_FPS_PRESET_60;
 	auto v = settings.value("settings/fps_local_ps5", fps_values[fps_default]).toInt();
 	return fps_values.key(v, fps_default);
 }
 
 ChiakiVideoFPSPreset Settings::GetFPSRemotePS5() const
 {
+	if(qEnvironmentVariableIsSet("PS5LINK_LSFG_FPS"))
+		return qEnvironmentVariableIntValue("PS5LINK_LSFG_FPS") == 30 ? CHIAKI_VIDEO_FPS_PRESET_30 : CHIAKI_VIDEO_FPS_PRESET_60;
 	auto v = settings.value("settings/fps_remote_ps5", fps_values[fps_default]).toInt();
 	return fps_values.key(v, fps_default);
 }
@@ -3265,7 +3274,7 @@ void Settings::ResetVideoSettings()
 		"settings/dx12_dlss_sr", "settings/dx12_fsr", "settings/dx12_present_mode",
 		"settings/dx12_aspect", "settings/dx12_ambient_style", "settings/dx12_upscale_height",
 		"settings/dx12_sharpness", "settings/dx12_error_concealment", "settings/dx12_window_mode",
-		"settings/dx12_dither", "settings/dx12_deband", "settings/dx12_hdr_passthrough",
+		"settings/dx12_dither", "settings/dx12_deband", "settings/dx12_sdr_cleanup", "settings/dx12_hdr_passthrough",
 		"settings/dx12_hdr_paper_white",
 		"settings/dx12_contrast", "settings/dx12_saturation", "settings/dx12_gamma",
 		"settings/vsync", "settings/use_zero_copy", "settings/vulkan_deferred_swap"

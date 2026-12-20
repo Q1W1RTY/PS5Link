@@ -17,7 +17,6 @@ typedef struct chiaki_congestion_control_t
 	ChiakiPacketStats *stats;
 	ChiakiThread thread;
 	ChiakiBoolPredCond stop_cond;
-	double packet_loss;
 	double packet_loss_max;
 } ChiakiCongestionControl;
 

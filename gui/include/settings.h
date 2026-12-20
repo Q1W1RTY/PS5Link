@@ -275,15 +275,21 @@ class Settings : public QObject
         int GetRtxVsrQuality() const { return settings.value("settings/rtx_vsr_quality", 0).toInt(); }
         bool GetDx12Enabled() const { return settings.value("settings/dx12_enabled", false).toBool(); }
         void SetDx12Enabled(bool enabled) { settings.setValue("settings/dx12_enabled", enabled); }
-        int GetDx12FrameGeneration() const
+        // Launcher-only LSFG presets must never reach the native frame generators.
+        int GetLauncherGenerator() const
         {
             return qBound(0, settings.value("settings/dx12_frame_generation",
-                settings.value("settings/dx12_interpolation", false).toBool() ? 1 : 0).toInt(), 3);
+                settings.value("settings/dx12_interpolation", false).toBool() ? 1 : 0).toInt(), 8);
         }
-        void SetDx12FrameGeneration(int mode) { settings.setValue("settings/dx12_frame_generation", qBound(0, mode, 3)); }
+        int GetDx12FrameGeneration() const
+        {
+            const int mode = GetLauncherGenerator();
+            return mode >= 4 ? 0 : mode;
+        }
+        void SetDx12FrameGeneration(int mode) { settings.setValue("settings/dx12_frame_generation", qBound(0, mode, 8)); }
         int GetDx12DlssSr() const { return qBound(0, settings.value("settings/dx12_dlss_sr", 0).toInt(), 2); }
         void SetDx12DlssSr(int model) { settings.setValue("settings/dx12_dlss_sr", qBound(0, model, 2)); }
-        int GetDx12PresentMode() const { return qBound(0, settings.value("settings/dx12_present_mode", 1).toInt(), 2); }
+        int GetDx12PresentMode() const { return qEnvironmentVariableIsSet("PS5LINK_LSFG_FPS") ? 0 : qBound(0, settings.value("settings/dx12_present_mode", 1).toInt(), 2); }
         void SetDx12PresentMode(int mode) { settings.setValue("settings/dx12_present_mode", qBound(0, mode, 2)); }
         int GetDx12Aspect() const { return qBound(0, settings.value("settings/dx12_aspect", 0).toInt(), 3); }
         void SetDx12Aspect(int aspect) { settings.setValue("settings/dx12_aspect", qBound(0, aspect, 3)); }
@@ -301,7 +307,7 @@ class Settings : public QObject
         void SetDx12Sharpness(int sharpness) { settings.setValue("settings/dx12_sharpness", qBound(-1, sharpness, 100)); }
         bool GetDx12ErrorConcealment() const { return settings.value("settings/dx12_error_concealment", false).toBool(); }
         void SetDx12ErrorConcealment(bool enabled) { settings.setValue("settings/dx12_error_concealment", enabled); }
-        int GetDx12WindowMode() const { return qBound(0, settings.value("settings/dx12_window_mode", 0).toInt(), 2); }
+        int GetDx12WindowMode() const { return qEnvironmentVariableIsSet("PS5LINK_LSFG_FPS") ? 1 : qBound(0, settings.value("settings/dx12_window_mode", 0).toInt(), 2); }
         void SetDx12WindowMode(int mode) { settings.setValue("settings/dx12_window_mode", qBound(0, mode, 2)); }
         int GetDx12TouchpadWidth() const { return qBound(25, settings.value("settings/dx12_touchpad_width", 100).toInt(), 100); }
         void SetDx12TouchpadWidth(int percent) { settings.setValue("settings/dx12_touchpad_width", qBound(25, percent, 100)); }
@@ -372,6 +378,8 @@ class Settings : public QObject
         void SetAlwaysRequestIdr(bool enabled) { settings.setValue("settings/always_request_idr", enabled); }
         bool GetDx12Dither() const { return settings.value("settings/dx12_dither", true).toBool(); }
         void SetDx12Dither(bool enabled) { settings.setValue("settings/dx12_dither", enabled); }
+        int GetDx12SdrCleanup() const { return qBound(0, settings.value("settings/dx12_sdr_cleanup", 40).toInt(), 100); }
+        void SetDx12SdrCleanup(int value) { settings.setValue("settings/dx12_sdr_cleanup", qBound(0, value, 100)); }
         bool GetDx12Deband() const { return settings.value("settings/dx12_deband", false).toBool(); }
         void SetDx12Deband(bool enabled) { settings.setValue("settings/dx12_deband", enabled); }
         bool GetDx12HdrPassthrough() const { return settings.value("settings/dx12_hdr_passthrough", true).toBool(); }

@@ -7,7 +7,8 @@ enum class RouteHealthVerdict
 {
 	Pending = 0,
 	Healthy = 1,
-	Degraded = 2
+	Degraded = 2,
+	Inconclusive = 3
 };
 
 struct RouteHealthPolicy
@@ -31,6 +32,9 @@ struct RouteHealthPolicy
 	uint32_t degraded_high_loss_ticks = 8;
 	uint32_t severe_high_loss_ticks = 12;
 
+	// Allow one missed 200 ms poll, but don't join measurements across a pause.
+	uint64_t max_sample_gap_ms = 500;
+
 	uint32_t max_auto_rerolls = 3;
 };
 
@@ -40,6 +44,7 @@ struct RouteHealthSample
 	double packet_loss = 0.0;
 	uint64_t fec_recovered_frames = 0;
 	uint64_t assembled_video_bytes = 0;
+	bool fresh_loss_sample = true;
 };
 
 class StartupRouteHealthMonitor
@@ -52,16 +57,7 @@ public:
 
 	void reset()
 	{
-		started_ = false;
-		stream_start_ms_ = 0;
-		start_fec_frames_ = 0;
-		high_loss_ticks_ = 0;
-		severe_loss_ticks_ = 0;
-		peak_loss_ = 0.0;
-		last_loss_ = 0.0;
-		last_fec_delta_ = 0;
-		verdict_ = RouteHealthVerdict::Pending;
-		should_save_port_ = false;
+		*this = StartupRouteHealthMonitor(policy_);
 	}
 
 	RouteHealthVerdict evaluate(const RouteHealthSample &sample)
@@ -69,76 +65,94 @@ public:
 		if(verdict_ != RouteHealthVerdict::Pending)
 			return verdict_;
 
-		if(sample.assembled_video_bytes == 0)
-			return RouteHealthVerdict::Pending;
-
 		if(!started_)
 		{
+			if(!sample.assembled_video_bytes)
+				return verdict_;
 			started_ = true;
 			stream_start_ms_ = sample.now_ms;
+			video_run_start_ms_ = sample.now_ms;
+			last_video_ms_ = sample.now_ms;
 			start_fec_frames_ = sample.fec_recovered_frames;
 		}
+		if(sample.now_ms < stream_start_ms_ || sample.now_ms < last_video_ms_)
+			return verdict_;
 
-		const uint64_t elapsed_ms = sample.now_ms >= stream_start_ms_
-			? (sample.now_ms - stream_start_ms_)
-			: 0;
-		const uint64_t fec_delta = sample.fec_recovered_frames >= start_fec_frames_
-			? (sample.fec_recovered_frames - start_fec_frames_)
-			: 0;
+		const uint64_t elapsed_ms = sample.now_ms - stream_start_ms_;
+		// Expire before looking at loss: a delayed timer can't reroll mid-game.
+		if(elapsed_ms >= policy_.max_eval_ms)
+			return verdict_ = RouteHealthVerdict::Inconclusive;
+
+		const bool video_advanced = sample.assembled_video_bytes > last_video_bytes_;
+		const bool video_gap = sample.now_ms - last_video_ms_ > policy_.max_sample_gap_ms;
+		if(video_gap || sample.assembled_video_bytes < last_video_bytes_)
+		{
+			video_run_start_ms_ = sample.now_ms;
+			high_loss_ticks_ = severe_loss_ticks_ = 0;
+		}
+		if(video_advanced)
+			last_video_ms_ = sample.now_ms;
+		last_video_bytes_ = sample.assembled_video_bytes;
+		if(have_loss_sample_ && sample.now_ms < last_loss_ms_)
+			return verdict_;
+		if(have_loss_sample_ && sample.now_ms - last_loss_ms_ > policy_.max_sample_gap_ms)
+		{
+			high_loss_ticks_ = severe_loss_ticks_ = 0;
+			loss_run_start_ms_ = sample.now_ms;
+			have_loss_sample_ = false;
+		}
+		if(!sample.fresh_loss_sample)
+			return verdict_;
+		if(!have_loss_sample_)
+			loss_run_start_ms_ = sample.now_ms;
+		have_loss_sample_ = true;
+		last_loss_ms_ = sample.now_ms;
 
 		last_loss_ = sample.packet_loss;
-		last_fec_delta_ = fec_delta;
+		if(sample.packet_loss >= policy_.healthy_loss_max)
+			loss_run_start_ms_ = sample.now_ms;
+		last_fec_delta_ = sample.fec_recovered_frames >= start_fec_frames_
+			? sample.fec_recovered_frames - start_fec_frames_ : 0;
 		if(sample.packet_loss > peak_loss_)
 			peak_loss_ = sample.packet_loss;
-
 		if(sample.packet_loss >= policy_.degraded_loss_threshold)
-			high_loss_ticks_++;
+		{
+			saw_high_loss_ = true;
+			if(!high_loss_ticks_)
+				streak_fec_start_ = sample.fec_recovered_frames;
+			++high_loss_ticks_;
+		}
+		else
+			high_loss_ticks_ = 0;
 		if(sample.packet_loss >= policy_.severe_loss_threshold)
-			severe_loss_ticks_++;
+			++severe_loss_ticks_;
+		else
+			severe_loss_ticks_ = 0;
 
-		// Uniform ECMP/LAG/shaper packet loss produces steady FEC recoveries plus sustained loss.
+		if(!video_advanced)
+			return verdict_;
+
+		const uint64_t streak_fec = sample.fec_recovered_frames >= streak_fec_start_
+			? sample.fec_recovered_frames - streak_fec_start_ : 0;
 		if(elapsed_ms >= policy_.min_degraded_ms
-			&& fec_delta >= policy_.degraded_fec_frames
-			&& (sample.packet_loss >= policy_.degraded_loss_threshold
-				|| high_loss_ticks_ >= policy_.degraded_high_loss_ticks))
-		{
-			verdict_ = RouteHealthVerdict::Degraded;
-			should_save_port_ = false;
-			return verdict_;
-		}
+			&& high_loss_ticks_ >= policy_.degraded_high_loss_ticks
+			&& streak_fec >= policy_.degraded_fec_frames)
+			return verdict_ = RouteHealthVerdict::Degraded;
 
-		// Severe sustained loss even if FEC failed instead of recovering.
 		if(elapsed_ms >= policy_.severe_degraded_ms
-			&& sample.packet_loss >= policy_.severe_loss_threshold
 			&& severe_loss_ticks_ >= policy_.severe_high_loss_ticks)
+			return verdict_ = RouteHealthVerdict::Degraded;
+
+		if(sample.now_ms - video_run_start_ms_ >= policy_.healthy_confirm_ms
+			&& sample.now_ms - loss_run_start_ms_ >= policy_.healthy_confirm_ms
+			&& sample.packet_loss < policy_.healthy_loss_max
+			&& last_fec_delta_ <= policy_.healthy_fec_max
+			&& !saw_high_loss_)
 		{
-			verdict_ = RouteHealthVerdict::Degraded;
-			should_save_port_ = false;
-			return verdict_;
+			should_save_port_ = true;
+			return verdict_ = RouteHealthVerdict::Healthy;
 		}
-
-		if(elapsed_ms >= policy_.healthy_confirm_ms)
-		{
-			if(sample.packet_loss < policy_.healthy_loss_max
-				&& fec_delta <= policy_.healthy_fec_max
-				&& high_loss_ticks_ == 0)
-			{
-				verdict_ = RouteHealthVerdict::Healthy;
-				should_save_port_ = true;
-				return verdict_;
-			}
-
-			if(elapsed_ms >= policy_.max_eval_ms)
-			{
-				// Ambiguous route: stop monitoring so we never interrupt gameplay,
-				// but do not persist this port as a known-clean sticky port.
-				verdict_ = RouteHealthVerdict::Healthy;
-				should_save_port_ = false;
-				return verdict_;
-			}
-		}
-
-		return RouteHealthVerdict::Pending;
+		return verdict_;
 	}
 
 	RouteHealthVerdict verdict() const { return verdict_; }
@@ -153,6 +167,14 @@ private:
 	bool started_ = false;
 	uint64_t stream_start_ms_ = 0;
 	uint64_t start_fec_frames_ = 0;
+	uint64_t streak_fec_start_ = 0;
+	uint64_t last_video_bytes_ = 0;
+	uint64_t last_video_ms_ = 0;
+	uint64_t video_run_start_ms_ = 0;
+	uint64_t last_loss_ms_ = 0;
+	uint64_t loss_run_start_ms_ = 0;
+	bool have_loss_sample_ = false;
+	bool saw_high_loss_ = false;
 	uint32_t high_loss_ticks_ = 0;
 	uint32_t severe_loss_ticks_ = 0;
 	double peak_loss_ = 0.0;
